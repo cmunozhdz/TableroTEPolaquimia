@@ -587,7 +587,7 @@ describe('Overtime Parser & Traffic Light Logic', () => {
         expect(rec.department).toBe('PRODUCCION');
         expect(rec.sapId).toBe('SAP-101');
         expect(rec.week).toBe('S44');
-        expect(rec.monthName).toBe('Octubre');
+        expect(rec.monthName.toUpperCase()).toBe('OCTUBRE');
         expect(rec.monthNumber).toBe(10);
 
         // Verify breakdown:

@@ -7,7 +7,15 @@ import {
   ThresholdConfig,
   WeeklyMatrixRecord,
 } from '../types';
-import { determineSyndicatedStatus, getISOWeekDateRange } from './businessRules';
+import {
+  determineSyndicatedStatus,
+  getISOWeekDateRange,
+  getOperationalMonthByWeek,
+  getOperationalMonthFromDate,
+  getOperationalMonthNumberByWeek,
+  isWeekInOperationalMonth,
+  OPERATIONAL_CALENDAR,
+} from './businessRules';
 import {
   canonicalizeDepartment,
   normalizeDeptKey,
@@ -404,17 +412,22 @@ export function applyFilters(
       if (!matchesWeek) return false;
     }
 
-    // Filtro de Mes
+    // Filtro de Mes Operativo Estricto por Semana
     if (filterMonthsSet) {
+      const recWeekNum = rec.isoWeek;
+      const recOpMonth = recWeekNum ? getOperationalMonthByWeek(recWeekNum) : '';
       const recMonthKey = rec.monthKey || (rec.dateOnly ? rec.dateOnly.slice(0, 7) : '');
+
       const matchesMonth = filterMonthsSet.some((m) => {
         if (m === 'ALL') return true;
+        const mNorm = m.toUpperCase().trim();
+        if (recOpMonth && recOpMonth === mNorm) return true;
+        if (recWeekNum && isWeekInOperationalMonth(recWeekNum, mNorm)) return true;
         if (recMonthKey && recMonthKey === m) return true;
         if (rec.dateOnly && rec.dateOnly.startsWith(m)) return true;
-        const mNorm = m.toUpperCase().trim();
         const mNum =
           MONTH_NAMES_TO_NUM[mNorm] || (mNorm.includes('-') ? mNorm.split('-')[1].padStart(2, '0') : mNorm.padStart(2, '0'));
-        if (rec.dateOnly && /^\d{4}-\d{2}/.test(rec.dateOnly) && rec.dateOnly.slice(5, 7) === mNum) return true;
+        if (recMonthKey && recMonthKey.endsWith(`-${mNum}`)) return true;
         return false;
       });
       if (!matchesMonth) return false;
@@ -470,17 +483,22 @@ export function applyFilters(
       if (!filterWeeksSet.has(recWeekKey)) return false;
     }
 
-    // Filtro de Mes
+    // Filtro de Mes Operativo Estricto por Semana
     if (filterMonthsSet) {
+      const recWeekNum = rec.isoWeek;
+      const recOpMonth = recWeekNum ? getOperationalMonthByWeek(recWeekNum) : '';
       const recMonthKey = rec.monthKey || (rec.date ? rec.date.slice(0, 7) : '');
+
       const matchesMonth = filterMonthsSet.some((m) => {
         if (m === 'ALL') return true;
+        const mNorm = m.toUpperCase().trim();
+        if (recOpMonth && recOpMonth === mNorm) return true;
+        if (recWeekNum && isWeekInOperationalMonth(recWeekNum, mNorm)) return true;
         if (recMonthKey && recMonthKey === m) return true;
         if (rec.date && rec.date.startsWith(m)) return true;
-        const mNorm = m.toUpperCase().trim();
         const mNum =
           MONTH_NAMES_TO_NUM[mNorm] || (mNorm.includes('-') ? mNorm.split('-')[1].padStart(2, '0') : mNorm.padStart(2, '0'));
-        if (rec.date && /^\d{4}-\d{2}/.test(rec.date) && rec.date.slice(5, 7) === mNum) return true;
+        if (recMonthKey && recMonthKey.endsWith(`-${mNum}`)) return true;
         return false;
       });
       if (!matchesMonth) return false;
@@ -1154,7 +1172,7 @@ export function passesPeriodFilterOnly(
     }
   }
 
-  // Filtro de Mes (Multiselección con fallback a month)
+  // Filtro de Mes Operativo Estricto por Semana
   const selectedMonths =
     filters.months && filters.months.length > 0
       ? filters.months
@@ -1163,35 +1181,33 @@ export function passesPeriodFilterOnly(
       : [];
 
   if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-    if (item.monthKey && selectedMonths.includes(item.monthKey)) {
-      // Coincidencia directa O(1)
-    } else {
-      const dStr = item.fecha || item.startDate || item.date || item.dateOnly || '';
-      const endStr = item.endDate || dStr;
-      const mNumStr = item.monthNumber ? String(item.monthNumber).padStart(2, '0') : '';
-      const mYearKey = item.isoYear && item.monthNumber ? `${item.isoYear}-${mNumStr}` : '';
+    const wNum = item.isoWeek || item.weekNumber;
+    const opMonth = wNum
+      ? getOperationalMonthByWeek(wNum)
+      : (item.fecha || item.dateOnly || item.startDate || item.date)
+      ? getOperationalMonthFromDate(item.fecha || item.dateOnly || item.startDate || item.date || '')
+      : '';
 
-      const matchesMonth = selectedMonths.some((sel) => {
-        if (sel === 'ALL') return true;
-        const selNorm = sel.toUpperCase().trim();
-        if (item.monthKey && item.monthKey === sel) return true;
-        if (dStr && dStr.startsWith(sel)) return true;
-        if (endStr && endStr.startsWith(sel)) return true;
-        if (mYearKey && mYearKey === sel) return true;
+    const rawMonthStr = (item.fecha || item.dateOnly || item.startDate || item.date || '').slice(5, 7);
 
-        const monthNumFromSel =
-          MONTH_NAMES_TO_NUM[selNorm] ||
-          (selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0'));
+    const matchesMonth = selectedMonths.some((sel) => {
+      if (sel === 'ALL') return true;
+      const selNorm = sel.toUpperCase().trim();
+      if (opMonth && opMonth === selNorm) return true;
+      if (wNum && isWeekInOperationalMonth(wNum, selNorm)) return true;
+      if (item.monthKey && item.monthKey === sel) return true;
 
-        if (dStr && /^\d{4}-\d{2}/.test(dStr) && dStr.slice(5, 7) === monthNumFromSel) return true;
-        if (endStr && /^\d{4}-\d{2}/.test(endStr) && endStr.slice(5, 7) === monthNumFromSel) return true;
-        if (mNumStr && mNumStr === monthNumFromSel) return true;
+      const monthNumFromSel =
+        MONTH_NAMES_TO_NUM[selNorm] ||
+        (selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0'));
 
-        return false;
-      });
+      if (item.monthKey && item.monthKey.endsWith(`-${monthNumFromSel}`)) return true;
+      if (item.monthNumber && String(item.monthNumber).padStart(2, '0') === monthNumFromSel) return true;
+      if (rawMonthStr && rawMonthStr === monthNumFromSel) return true;
+      return false;
+    });
 
-      if (!matchesMonth) return false;
-    }
+    if (!matchesMonth) return false;
   }
 
   return true;

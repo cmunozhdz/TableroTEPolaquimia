@@ -5,6 +5,8 @@ import {
   calculateOvertimeEquivalence,
   determineSyndicatedStatus,
   isThirdShift,
+  getOperationalMonthByWeek,
+  getOperationalMonthNumberByWeek,
 } from './businessRules';
 
 export type TrafficLightStatus = 'ROJO' | 'AMARILLO' | 'VERDE' | 'SIN_HRS' | 'SIN_HORAS';
@@ -1128,22 +1130,19 @@ function extractPeriodFromWeeklyMatrixSheet(
     weekNumber = parseInt(matchWeek[1], 10);
   }
 
-  if (!month && weekNumber) {
-    month = Math.min(12, Math.max(1, Math.ceil((weekNumber * 7) / 30.5)));
-  }
-  if (!month) {
-    if (sheetName.includes('26-01')) month = 10;
-    else if (sheetName.includes('02-08')) month = 11;
-    else month = 1;
-  }
-
   if (!startDay) startDay = 1;
   if (!endDay) endDay = Math.min(31, startDay + 6);
 
-  const dateObj = new Date(foundYear, month - 1, startDay);
   if (!weekNumber) {
+    const tempMonth = month || 1;
+    const dateObj = new Date(foundYear, tempMonth - 1, startDay);
     weekNumber = getISOWeek(dateObj);
   }
+
+  // Regla Oficial: El mes operativo se deriva estrictamente del número de semana ISO
+  const opMonthName = getOperationalMonthByWeek(weekNumber);
+  const opMonthNumber = getOperationalMonthNumberByWeek(weekNumber);
+  month = opMonthNumber;
 
   const startDateStr = `${foundYear}-${String(month).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
   const endMonth = endDay < startDay ? (month === 12 ? 1 : month + 1) : month;
@@ -1151,8 +1150,8 @@ function extractPeriodFromWeeklyMatrixSheet(
 
   return {
     isoYear: foundYear,
-    monthNumber: month,
-    monthName: MATRIX_MONTH_NAMES_ES[month] || 'Desconocido',
+    monthNumber: opMonthNumber,
+    monthName: opMonthName,
     weekNumber,
     week: `S${String(weekNumber).padStart(2, '0')}`,
     startDate: startDateStr,

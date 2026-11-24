@@ -19,6 +19,11 @@ import {
   parseCSVToAbsenceRecords,
 } from '../services/cloudSync';
 import { extractBaseTeLeaderCatalog } from '../services/kpiEngine';
+import {
+  getOperationalMonthByWeek,
+  getOperationalMonthNumberByWeek,
+  getISOWeekAndYear,
+} from '../services/businessRules';
 
 export interface PreIndexRecordOptions {
   department?: string;
@@ -59,13 +64,31 @@ export function preIndexRecord<T extends Record<string, any>>(record: T): T {
     }
   }
 
-  // 2. Clave de mes: 'YYYY-MM'
+  // 2. Clave de mes operativo: 'YYYY-MM' y nombre 'MES'
+  // Regla Oficial: El mes operativo se deriva estrictamente de la semana ISO
   let monthKey = '';
-  const dateStr = record.fecha || record.startDate || record.date || record.dateOnly || '';
-  if (dateStr && /^\d{4}-\d{2}/.test(dateStr)) {
-    monthKey = dateStr.slice(0, 7);
-  } else if (record.isoYear && record.monthNumber) {
-    monthKey = `${record.isoYear}-${String(record.monthNumber).padStart(2, '0')}`;
+  let opMonthNum = 0;
+  if (wNum) {
+    opMonthNum = getOperationalMonthNumberByWeek(wNum);
+  } else {
+    const dateStr = record.fecha || record.startDate || record.date || record.dateOnly || '';
+    if (dateStr && /^\d{4}-\d{2}-\d{2}/.test(dateStr)) {
+      const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
+      const { isoWeek } = getISOWeekAndYear(new Date(y, m - 1, d));
+      opMonthNum = getOperationalMonthNumberByWeek(isoWeek);
+    }
+  }
+
+  const recYear = record.isoYear || 2026;
+  if (opMonthNum > 0) {
+    monthKey = `${recYear}-${String(opMonthNum).padStart(2, '0')}`;
+  } else if (record.monthNumber) {
+    monthKey = `${recYear}-${String(record.monthNumber).padStart(2, '0')}`;
+  } else {
+    const dateStr = record.fecha || record.startDate || record.date || record.dateOnly || '';
+    if (dateStr && /^\d{4}-\d{2}/.test(dateStr)) {
+      monthKey = dateStr.slice(0, 7);
+    }
   }
 
   // 3. Clave de departamento canónica normalizada

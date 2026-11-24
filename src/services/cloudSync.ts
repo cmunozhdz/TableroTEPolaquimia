@@ -17,6 +17,8 @@ import {
   parseDurationToHours,
   parseTimeString,
   validateOvertimeReason,
+  getOperationalMonthByWeek,
+  getOperationalMonthNumberByWeek,
 } from './businessRules';
 import {
   calculateDurationHours,
@@ -948,26 +950,9 @@ export function parseCSVToAnnualOvertimeRecords(csvText: string): AnnualOvertime
 
     const isoYear = parsedDate ? getISOWeekAndYear(parsedDate).isoYear : new Date().getFullYear();
 
-    const rawMonthNum = findRowValue(row, [
-      'mes numero',
-      'mes número',
-      'num mes',
-      'numero mes',
-      'mes num',
-      'no mes',
-    ]);
-    const parsedMonthNum = rawMonthNum !== undefined ? parseInt(String(rawMonthNum).replace(/\D/g, ''), 10) : NaN;
-    const monthNumber =
-      !isNaN(parsedMonthNum) && parsedMonthNum >= 1 && parsedMonthNum <= 12
-        ? parsedMonthNum
-        : parsedDate
-        ? parsedDate.getMonth() + 1
-        : 1;
-
-    const rawMonthLetter = String(
-      findRowValue(row, ['mes letra', 'nombre mes', 'mes nombre', 'mes'], ['numero', 'num']) || ''
-    ).trim();
-    const monthName = rawMonthLetter || SPANISH_MONTH_NAMES[monthNumber - 1] || `Mes ${monthNumber}`;
+    // Regla Oficial: Mes Operativo derivado estrictamente de la semana ISO
+    const monthNumber = getOperationalMonthNumberByWeek(weekNumber);
+    const monthName = getOperationalMonthByWeek(weekNumber);
 
     const rawCompany = findRowValue(row, ['empresa', 'compania', 'compañia', 'compañía', 'razon social']);
     const company = rawCompany ? String(rawCompany).trim() : undefined;

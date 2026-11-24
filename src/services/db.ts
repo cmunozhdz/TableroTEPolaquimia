@@ -211,7 +211,7 @@ export class BioTimeDatabase extends Dexie {
   }
 }
 
-export const CACHE_SCHEMA_VERSION = 'v5_fast_index';
+export const CACHE_SCHEMA_VERSION = 'v6_operational_month';
 export const STORAGE_KEY_CACHE_SCHEMA = 'pcat_cache_schema_version';
 
 export const db = new BioTimeDatabase();

@@ -86,6 +86,153 @@ const SPANISH_MONTHS: Record<string, number> = {
 };
 
 /**
+ * Calendario Operativo Oficial de la Empresa
+ * Asignación estricta de Semana ISO (Lunes a Domingo) a Mes Operativo.
+ */
+export interface OperationalMonthConfig {
+  monthName: string;
+  monthNumber: number;
+  startWeek: number;
+  endWeek: number;
+  defaultStartDate: string;
+  defaultEndDate: string;
+}
+
+export const OPERATIONAL_CALENDAR: OperationalMonthConfig[] = [
+  { monthName: 'ENERO', monthNumber: 1, startWeek: 2, endWeek: 5, defaultStartDate: '2026-01-05', defaultEndDate: '2026-02-01' },
+  { monthName: 'FEBRERO', monthNumber: 2, startWeek: 6, endWeek: 9, defaultStartDate: '2026-02-02', defaultEndDate: '2026-03-01' },
+  { monthName: 'MARZO', monthNumber: 3, startWeek: 10, endWeek: 13, defaultStartDate: '2026-03-02', defaultEndDate: '2026-03-29' },
+  { monthName: 'ABRIL', monthNumber: 4, startWeek: 14, endWeek: 18, defaultStartDate: '2026-03-30', defaultEndDate: '2026-05-03' },
+  { monthName: 'MAYO', monthNumber: 5, startWeek: 19, endWeek: 22, defaultStartDate: '2026-05-04', defaultEndDate: '2026-05-31' },
+  { monthName: 'JUNIO', monthNumber: 6, startWeek: 23, endWeek: 26, defaultStartDate: '2026-06-01', defaultEndDate: '2026-06-28' },
+  { monthName: 'JULIO', monthNumber: 7, startWeek: 27, endWeek: 31, defaultStartDate: '2026-06-29', defaultEndDate: '2026-08-02' },
+  { monthName: 'AGOSTO', monthNumber: 8, startWeek: 32, endWeek: 35, defaultStartDate: '2026-08-03', defaultEndDate: '2026-08-30' },
+  { monthName: 'SEPTIEMBRE', monthNumber: 9, startWeek: 36, endWeek: 39, defaultStartDate: '2026-08-31', defaultEndDate: '2026-09-27' },
+  { monthName: 'OCTUBRE', monthNumber: 10, startWeek: 40, endWeek: 44, defaultStartDate: '2026-09-28', defaultEndDate: '2026-11-01' },
+  { monthName: 'NOVIEMBRE', monthNumber: 11, startWeek: 45, endWeek: 48, defaultStartDate: '2026-11-02', defaultEndDate: '2026-11-29' },
+  { monthName: 'DICIEMBRE', monthNumber: 12, startWeek: 49, endWeek: 53, defaultStartDate: '2026-11-30', defaultEndDate: '2026-12-31' },
+];
+
+/**
+ * Mapeo de número de semana ISO a Mes Operativo (en mayúsculas).
+ * Si la semana es 1, pertenece al bloque de Diciembre/Enero en transición de año (por regla oficial: Diciembre/Enero).
+ * La especificación indica:
+ * - Semana 49 a 53: DICIEMBRE (incluir también Semana 1 si llegara a existir en transición).
+ */
+export function getOperationalMonthByWeek(weekNumber: number): string {
+  const w = Number(weekNumber);
+  if (w === 1 || (w >= 49 && w <= 53)) return 'DICIEMBRE';
+  if (w >= 2 && w <= 5) return 'ENERO';
+  if (w >= 6 && w <= 9) return 'FEBRERO';
+  if (w >= 10 && w <= 13) return 'MARZO';
+  if (w >= 14 && w <= 18) return 'ABRIL';
+  if (w >= 19 && w <= 22) return 'MAYO';
+  if (w >= 23 && w <= 26) return 'JUNIO';
+  if (w >= 27 && w <= 31) return 'JULIO';
+  if (w >= 32 && w <= 35) return 'AGOSTO';
+  if (w >= 36 && w <= 39) return 'SEPTIEMBRE';
+  if (w >= 40 && w <= 44) return 'OCTUBRE';
+  if (w >= 45 && w <= 48) return 'NOVIEMBRE';
+  return 'DICIEMBRE';
+}
+
+/**
+ * Mapeo de número de semana ISO a número de Mes Operativo (1 a 12).
+ */
+export function getOperationalMonthNumberByWeek(weekNumber: number): number {
+  const mName = getOperationalMonthByWeek(weekNumber);
+  const found = OPERATIONAL_CALENDAR.find((c) => c.monthName === mName);
+  return found ? found.monthNumber : 12;
+}
+
+/**
+ * Mapea una fecha (cadena YYYY-MM-DD o Date) a su Mes Operativo calculando
+ * primero su número de semana ISO (Lunes a Domingo).
+ */
+export function getOperationalMonthFromDate(dateStr: string | Date): string {
+  let dt: Date;
+  if (dateStr instanceof Date) {
+    dt = dateStr;
+  } else {
+    const s = String(dateStr || '').trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      return 'ENERO';
+    }
+    const [y, m, d] = s.split('-').map(Number);
+    dt = new Date(y, m - 1, d);
+  }
+  const { isoWeek } = getISOWeekAndYear(dt);
+  return getOperationalMonthByWeek(isoWeek);
+}
+
+/**
+ * Devuelve el rango de fechas (start, end) y semanas asociadas a un mes operativo.
+ */
+export function getOperationalMonthDateRange(
+  monthNameOrNum: string | number,
+  year = 2026
+): { start: string; end: string; startWeek: number; endWeek: number; monthName: string } {
+  let conf: OperationalMonthConfig | undefined;
+  if (typeof monthNameOrNum === 'number') {
+    conf = OPERATIONAL_CALENDAR.find((c) => c.monthNumber === monthNameOrNum);
+  } else {
+    const norm = String(monthNameOrNum).toUpperCase().trim();
+    conf = OPERATIONAL_CALENDAR.find((c) => c.monthName === norm);
+    if (!conf && /^\d+$/.test(norm)) {
+      const n = parseInt(norm, 10);
+      conf = OPERATIONAL_CALENDAR.find((c) => c.monthNumber === n);
+    }
+  }
+
+  if (!conf) {
+    return {
+      start: `${year}-01-01`,
+      end: `${year}-01-31`,
+      startWeek: 2,
+      endWeek: 5,
+      monthName: 'ENERO',
+    };
+  }
+
+  // Calcular las fechas exactas de las semanas ISO para el año dado
+  const startRange = getISOWeekDateRange(`${year}-W${String(conf.startWeek).padStart(2, '0')}`);
+  const endRange = getISOWeekDateRange(`${year}-W${String(conf.endWeek).padStart(2, '0')}`);
+
+  return {
+    start: startRange.start || conf.defaultStartDate.replace(/^2026/, String(year)),
+    end: endRange.end || conf.defaultEndDate.replace(/^2026/, String(year)),
+    startWeek: conf.startWeek,
+    endWeek: conf.endWeek,
+    monthName: conf.monthName,
+  };
+}
+
+/**
+ * Verifica si un número de semana ISO o clave 'YYYY-Wxx' pertenece al mes operativo dado.
+ */
+export function isWeekInOperationalMonth(weekNumberOrKey: number | string, targetMonth: string | number): boolean {
+  let wNum = 0;
+  if (typeof weekNumberOrKey === 'number') {
+    wNum = weekNumberOrKey;
+  } else {
+    const match = String(weekNumberOrKey).match(/(\d{1,2})$/);
+    if (match) {
+      wNum = parseInt(match[1], 10);
+    }
+  }
+  if (!wNum) return false;
+
+  const opMonth = getOperationalMonthByWeek(wNum);
+  if (typeof targetMonth === 'number') {
+    const conf = OPERATIONAL_CALENDAR.find((c) => c.monthNumber === targetMonth);
+    return conf ? conf.monthName === opMonth : false;
+  }
+  const normTarget = String(targetMonth).toUpperCase().trim();
+  if (normTarget === 'ALL') return true;
+  return opMonth === normTarget;
+}
+
+/**
  * Returns human-readable label and date range for an ISO week key (e.g. "2026-W36").
  * Formats: "Semana 36: 31 de agosto al 6 de septiembre de 2026"
  * Supports current, past and future weeks dynamically (Semana 44, 45, etc.).

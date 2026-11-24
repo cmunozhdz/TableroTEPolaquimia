@@ -226,7 +226,7 @@ describe('cloudSync Service', () => {
       expect(r1.week).toBe('W43');
       expect(r1.weekNumber).toBe(43);
       expect(r1.monthNumber).toBe(10);
-      expect(r1.monthName).toBe('Octubre');
+      expect(r1.monthName.toUpperCase()).toBe('OCTUBRE');
       expect(r1.leader).toBe('Ing. Roberto Saldaña');
 
       const r2 = records[1];

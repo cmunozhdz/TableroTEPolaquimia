@@ -18,6 +18,7 @@ import {
   buildLatestDepartmentLeaderMap,
   updateRecordsWithLatestLeaders,
 } from './services/overtimeParser';
+import { getOperationalMonthDateRange } from './services/businessRules';
 import { syncRemoteAbsences, syncRemoteAll, syncRemoteMatriz } from './services/cloudSync';
 import { sendWorkerTask, buildPrecalculatedCatalogs } from './workers/workerClient';
 import { Header } from './components/Header';
@@ -523,13 +524,38 @@ export default function App() {
     await reloadData();
   };
 
+  // Rango de fechas efectivo para el Header:
+  // Si el usuario filtra únicamente por Mes (sin semanas ni fechas custom), mostrar el rango exacto oficial del mes operativo
+  const effectiveDateRange = useMemo(() => {
+    const hasSpecificWeeks = filters.weeks && filters.weeks.length > 0 && !filters.weeks.includes('ALL');
+    const hasIsoWeek = filters.isoWeek && filters.isoWeek !== 'ALL';
+    const hasCustomDates = Boolean(filters.startDate || filters.endDate || filters.specificDate);
+
+    if (!hasSpecificWeeks && !hasIsoWeek && !hasCustomDates) {
+      const selectedMonths =
+        filters.months && filters.months.length > 0
+          ? filters.months
+          : filters.month && filters.month !== 'ALL'
+            ? [filters.month]
+            : [];
+
+      if (selectedMonths.length === 1 && !selectedMonths.includes('ALL')) {
+        const selMonth = selectedMonths[0];
+        const range = getOperationalMonthDateRange(selMonth);
+        return { start: range.start, end: range.end };
+      }
+    }
+
+    return kpis.dateRangeCovered;
+  }, [filters.weeks, filters.isoWeek, filters.startDate, filters.endDate, filters.specificDate, filters.months, filters.month, kpis.dateRangeCovered]);
+
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-slate-100 text-slate-800 antialiased font-sans">
       {/* Top Application Header */}
       <Header
         currentSection={currentSection}
         onNavigate={setCurrentSection}
-        dateRange={kpis.dateRangeCovered}
+        dateRange={effectiveDateRange}
         filteredRecordsCount={{
           ot: kpis.filteredOvertime.length,
           att: kpis.filteredAttendance.length,

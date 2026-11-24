@@ -7,7 +7,12 @@ import {
   OvertimeRecord,
   WeeklyMatrixRecord,
 } from '../../types';
-import { determineSyndicatedStatus } from '../../services/businessRules';
+import {
+  determineSyndicatedStatus,
+  getOperationalMonthByWeek,
+  getOperationalMonthNumberByWeek,
+  isWeekInOperationalMonth,
+} from '../../services/businessRules';
 import { exportToExcel } from '../../services/excelParser';
 import { getTurnoBadgeClass, enrichMatrixWithLeaders } from '../../services/overtimeParser';
 import { DataTable } from '../DataTable';
@@ -185,7 +190,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
         if (!matchesWeek) return false;
       }
 
-      // Mes (Multiselección)
+      // Mes (Multiselección) basado en el Mes Operativo oficial
       const selectedMonths =
         filters.months && filters.months.length > 0
           ? filters.months
@@ -193,11 +198,15 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
             ? [filters.month]
             : [];
       if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-        const recMonthKey =
-          rec.fecha && /^\d{4}-\d{2}/.test(rec.fecha)
-            ? rec.fecha.slice(0, 7)
-            : `${rec.isoYear}-${String(rec.monthNumber).padStart(2, '0')}`;
+        const wNum = rec.weekNumber || (rec as any).isoWeek;
         const matchesMonth = selectedMonths.some((sel) => {
+          if (wNum) {
+            return isWeekInOperationalMonth(wNum, sel);
+          }
+          const recMonthKey =
+            rec.fecha && /^\d{4}-\d{2}/.test(rec.fecha)
+              ? rec.fecha.slice(0, 7)
+              : `${rec.isoYear}-${String(rec.monthNumber).padStart(2, '0')}`;
           if (recMonthKey === sel) return true;
           const selNorm = sel.toUpperCase().trim();
           const mNum = selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0');
@@ -559,7 +568,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
     };
   }, [filteredMatrixRecords, metricMode]);
 
-  // Gráfica 1: Concentrado Mensual (M)
+  // Gráfica 1: Concentrado Mensual (M) - Basado en Mes Operativo Oficial
   const monthlyData = useMemo(() => {
     const MONTH_NAMES = [
       'ENERO', 'FEBRERO', 'MARZO', 'ABRIL', 'MAYO', 'JUNIO',
@@ -574,7 +583,10 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
       if (h <= 0) continue;
 
       let mIdx = -1;
-      if (r.monthNumber && r.monthNumber >= 1 && r.monthNumber <= 12) {
+      const wNum = r.weekNumber || (r as any).isoWeek;
+      if (wNum) {
+        mIdx = getOperationalMonthNumberByWeek(wNum) - 1;
+      } else if (r.monthNumber && r.monthNumber >= 1 && r.monthNumber <= 12) {
         mIdx = r.monthNumber - 1;
       } else if (r.fecha && /^\d{4}-\d{2}/.test(r.fecha)) {
         mIdx = parseInt(r.fecha.slice(5, 7), 10) - 1;
@@ -594,7 +606,9 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
         const h = r.hours || 0;
         if (h <= 0) continue;
         let mIdx = -1;
-        if (r.dateOnly && /^\d{4}-\d{2}/.test(r.dateOnly)) {
+        if (r.isoWeek) {
+          mIdx = getOperationalMonthNumberByWeek(r.isoWeek) - 1;
+        } else if (r.dateOnly && /^\d{4}-\d{2}/.test(r.dateOnly)) {
           mIdx = parseInt(r.dateOnly.slice(5, 7), 10) - 1;
         }
         if (mIdx >= 0 && mIdx < 12) {
