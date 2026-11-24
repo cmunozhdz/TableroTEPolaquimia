@@ -55,6 +55,36 @@ export const GlobalFilters: React.FC<GlobalFiltersProps> = ({
     }, 250);
     return () => clearTimeout(timer);
   }, [localSearchTerm, filters.searchTerm, onChangeFilters]);
+
+  // Hook useMemo hoisted at the top level to guarantee identical hook execution order regardless of isCollapsed
+  const leaderOptions = useMemo(
+    () => availableLeaders.map((l) => ({ value: l, label: l })),
+    [availableLeaders]
+  );
+  const departmentOptions = useMemo(
+    () => availableDepartments.map((d) => ({ value: d, label: d })),
+    [availableDepartments]
+  );
+  const weekOptions = useMemo(
+    () =>
+      availableWeeks.map((w) => {
+        const weekInfo = getISOWeekDateRange(w);
+        return {
+          value: w,
+          label: weekInfo.label,
+        };
+      }),
+    [availableWeeks]
+  );
+  const monthOptions = useMemo(
+    () =>
+      availableMonths.map((m) => ({
+        value: m,
+        label: formatMonthNameDisplay(m, availableMonths),
+      })),
+    [availableMonths]
+  );
+
   return (
     <div
       className={`bg-slate-900/95 transition-all duration-300 flex flex-col shrink-0 text-slate-200 z-10 overflow-hidden ${hideCollapseButton
@@ -314,10 +344,7 @@ export const GlobalFilters: React.FC<GlobalFiltersProps> = ({
             <MultiSelectFilterDropdown
               label="Líder de Área"
               placeholder="Todos los líderes"
-              options={useMemo(
-                () => availableLeaders.map((l) => ({ value: l, label: l })),
-                [availableLeaders]
-              )}
+              options={leaderOptions}
               selectedValues={filters.leaders}
               onChange={(newLeaders) => {
                 if (newLeaders.length === 0) {
@@ -346,10 +373,7 @@ export const GlobalFilters: React.FC<GlobalFiltersProps> = ({
               label="Departamento"
               subLabel={filters.leaders.length > 0 && !filters.leaders.includes('ALL') ? 'Por líder' : undefined}
               placeholder="Todos los departamentos"
-              options={useMemo(
-                () => availableDepartments.map((d) => ({ value: d, label: d })),
-                [availableDepartments]
-              )}
+              options={departmentOptions}
               selectedValues={filters.departments}
               onChange={(newDepartments) => onChangeFilters({ departments: newDepartments })}
             />
@@ -359,17 +383,7 @@ export const GlobalFilters: React.FC<GlobalFiltersProps> = ({
               label="Semana"
               subLabel="Lun - Dom"
               placeholder="Todas las semanas"
-              options={useMemo(
-                () =>
-                  availableWeeks.map((w) => {
-                    const weekInfo = getISOWeekDateRange(w);
-                    return {
-                      value: w,
-                      label: weekInfo.label,
-                    };
-                  }),
-                [availableWeeks]
-              )}
+              options={weekOptions}
               selectedValues={
                 filters.weeks && filters.weeks.length > 0
                   ? filters.weeks
@@ -389,14 +403,7 @@ export const GlobalFilters: React.FC<GlobalFiltersProps> = ({
             <MultiSelectFilterDropdown
               label="Mes"
               placeholder="Todos los meses"
-              options={useMemo(
-                () =>
-                  availableMonths.map((m) => ({
-                    value: m,
-                    label: formatMonthNameDisplay(m, availableMonths),
-                  })),
-                [availableMonths]
-              )}
+              options={monthOptions}
               selectedValues={
                 filters.months && filters.months.length > 0
                   ? filters.months

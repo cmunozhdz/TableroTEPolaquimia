@@ -186,8 +186,33 @@ export class BioTimeDatabase extends Dexie {
       auditIncidents: 'id, type, severity, recordType, date, sourceFile, detectedAt',
       dashboardConfig: 'key',
     });
+    this.version(5).stores({
+      companies: 'id, name, isAttendanceEligible, isActive',
+      departments: 'id, name, company',
+      employees: 'id, employeeId, company, department, isSyndicated, isActive',
+      leaders: 'id, department, company, leaderName',
+      overtimeRecords:
+        'id, employeeId, company, department, leader, startDate, status, isoYear, isoWeek, dateOnly, importBatchId, weekKey, monthKey, deptKey, leaderKey, [company+employeeId+dateOnly], [isoYear+isoWeek]',
+      attendanceRecords:
+        'id, employeeId, company, department, leader, date, absenceStatus, isSyndicated, schedule, isScheduleEligible, isoYear, isoWeek, importBatchId, weekKey, monthKey, deptKey, leaderKey, [company+employeeId+date], [isoYear+isoWeek]',
+      annualOvertimeRecords:
+        'id, fecha, employeeId, department, leader, weekNumber, isoYear, monthNumber, overtimeType, weekKey, monthKey, deptKey, leaderKey',
+      absenceRecords:
+        'id, employeeId, department, leader, absenceType, absenceCategory, startDate, endDate, weekNumber, isoYear, weekKey, monthKey, deptKey, leaderKey',
+      weeklyMatrixRecords:
+        'id, employeeId, department, week, weekNumber, isoYear, monthNumber, importBatchId, weekKey, monthKey, deptKey, leaderKey, [isoYear+weekNumber]',
+      reasonsCatalog: 'id, category, officialReason, isActive',
+      exceptionsCatalog: 'id, code, name, category, isJustified',
+      importBatches: 'id, batchId, fileName, fileType, importedAt, status',
+      changeLog: 'id, entityType, entityId, action, modifiedAt, batchId',
+      auditIncidents: 'id, type, severity, recordType, date, sourceFile, detectedAt',
+      dashboardConfig: 'key',
+    });
   }
 }
+
+export const CACHE_SCHEMA_VERSION = 'v5_fast_index';
+export const STORAGE_KEY_CACHE_SCHEMA = 'pcat_cache_schema_version';
 
 export const db = new BioTimeDatabase();
 
@@ -552,6 +577,18 @@ export const INITIAL_EXCEPTIONS: ExceptionCatalogItem[] = [
  * Initializes database with catalogs and performs transparent migration from localStorage
  */
 export async function initDatabaseWithSeed(): Promise<void> {
+  // 0. Versionado y compatibilidad de caché Stale-While-Revalidate (v5_fast_index)
+  try {
+    const cachedVersion = localStorage.getItem(STORAGE_KEY_CACHE_SCHEMA);
+    if (cachedVersion && cachedVersion !== CACHE_SCHEMA_VERSION) {
+      console.warn(`Migrando versión de caché de ${cachedVersion} a ${CACHE_SCHEMA_VERSION}...`);
+      await db.dashboardConfig.delete('precalculated_catalogs');
+    }
+    localStorage.setItem(STORAGE_KEY_CACHE_SCHEMA, CACHE_SCHEMA_VERSION);
+  } catch {
+    // LocalStorage no disponible
+  }
+
   // 1. Initialize companies if empty
   const compCount = await db.companies.count();
   if (compCount === 0) {

@@ -17,14 +17,11 @@ import { ColumnDef } from '@tanstack/react-table';
 import {
   BarChart,
   Bar,
-  PieChart,
-  Pie,
   Cell,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
   ResponsiveContainer,
   LabelList,
 } from 'recharts';
@@ -90,7 +87,9 @@ const CustomLeaderTooltip: React.FC<CustomLeaderTooltipProps> = ({ active, paylo
   return null;
 };
 
-export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
+export type OvertimeMetricMode = 'TOTAL' | 'NORMAL' | 'PROLONGACION';
+
+export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.memo(({
   kpis,
   allOvertime,
   allAttendance,
@@ -101,11 +100,9 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
   onSyncCloud,
   leaderToDeptMap,
 }) => {
-  const [activeTab, setActiveTab] = useState<'general' | 'trafficLight' | 'dashboard' | 'pending'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'trafficLight' | 'dashboard'>('general');
+  const [metricMode, setMetricMode] = useState<OvertimeMetricMode>('TOTAL');
   const [timeAggMode, setTimeAggMode] = useState<'M' | 'S'>('M');
-  const [deptChartType, setDeptChartType] = useState<'bar' | 'pie'>('bar');
-  const [dayChartType, setDayChartType] = useState<'bar' | 'pie'>('bar');
-  const [shiftChartType, setShiftChartType] = useState<'bar' | 'pie'>('bar');
   // Table search & sort state
   const pendingRecords = kpis.filteredOvertime.filter((r) => r.status === 'PENDIENTE');
 
@@ -348,6 +345,28 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     return top && top.horasTotales > 0 ? top : null;
   }, [filteredMatrixRecords]);
 
+  const getRecordHours = (r: WeeklyMatrixRecord | AnnualOvertimeRecord | any): number => {
+    if (metricMode === 'NORMAL') {
+      return r.horasNormales !== undefined ? r.horasNormales : (r.hours || 0);
+    }
+    if (metricMode === 'PROLONGACION') {
+      return r.horasProlongacion !== undefined ? r.horasProlongacion : 0;
+    }
+    return r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
+  };
+
+  const metricLabel = useMemo(() => {
+    switch (metricMode) {
+      case 'NORMAL':
+        return 'Horas Extra';
+      case 'PROLONGACION':
+        return 'Prolongación de Jornada';
+      case 'TOTAL':
+      default:
+        return 'Horas Extra Totales';
+    }
+  }, [metricMode]);
+
   // Gráfica 1: Horas Extra por Departamento
   const deptOvertimeData = useMemo(() => {
     const map = new Map<string, number>();
@@ -355,10 +374,10 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
 
     for (const r of filteredMatrixRecords) {
       const dept = (r.department || 'Sin Área').trim();
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
-      if (hTot > 0) {
-        map.set(dept, (map.get(dept) || 0) + hTot);
-        grandTotal += hTot;
+      const h = getRecordHours(r);
+      if (h > 0) {
+        map.set(dept, (map.get(dept) || 0) + h);
+        grandTotal += h;
       }
     }
 
@@ -390,7 +409,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
       .sort((a, b) => b.hours - a.hours);
 
     return { data: sorted, grandTotal: Math.round(grandTotal * 10) / 10 };
-  }, [filteredMatrixRecords]);
+  }, [filteredMatrixRecords, metricMode]);
 
   // Gráfica 3: Distribución por Día de la Semana
   const dailyDistributionData = useMemo(() => {
@@ -407,7 +426,14 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
         foundDiasDetalle = true;
         for (let i = 0; i < 7; i++) {
           const d = r.diasDetalle[i];
-          const h = d.horasTotales || 0;
+          let h = 0;
+          if (metricMode === 'NORMAL') {
+            h = d.horasNormales !== undefined ? d.horasNormales : (d.horasTotales || 0);
+          } else if (metricMode === 'PROLONGACION') {
+            h = d.horasProlongacion !== undefined ? d.horasProlongacion : 0;
+          } else {
+            h = d.horasTotales || 0;
+          }
           daySums[i] += h;
           grandTotal += h;
           if (!dayDates[i] && d.dateStr) {
@@ -419,14 +445,14 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
 
     if (!foundDiasDetalle) {
       for (const r of filteredMatrixRecords) {
-        const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
-        if (hTot > 0 && r.fecha) {
+        const h = getRecordHours(r);
+        if (h > 0 && r.fecha) {
           try {
             const [y, m, d] = r.fecha.split('-').map(Number);
             const dt = new Date(y, m - 1, d);
             const dayOfWeek = (dt.getDay() + 6) % 7; // 0: Lunes, 6: Domingo
-            daySums[dayOfWeek] += hTot;
-            grandTotal += hTot;
+            daySums[dayOfWeek] += h;
+            grandTotal += h;
             if (!dayDates[dayOfWeek]) {
               dayDates[dayOfWeek] = r.fecha;
             }
@@ -459,7 +485,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     });
 
     return { data: result, grandTotal: Math.round(grandTotal * 10) / 10 };
-  }, [filteredMatrixRecords]);
+  }, [filteredMatrixRecords, metricMode]);
 
   // Gráfica 3: Turnos con Mayor Solicitud de Tiempo Extra
   const shiftDistributionData = useMemo(() => {
@@ -468,12 +494,20 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     let t3 = 0;
 
     for (const r of filteredMatrixRecords) {
-      if (r.horasPorTurno) {
-        t1 += r.horasPorTurno.turno1 || 0;
-        t2 += r.horasPorTurno.turno2 || 0;
-        t3 += r.horasPorTurno.turno3 || 0;
+      const h = getRecordHours(r);
+      if (h <= 0) continue;
+
+      if (r.horasPorTurno && (r.horasTotales || (r.hours || 0)) > 0) {
+        // Proporción por turno según horas del registro
+        const totBase = (r.horasPorTurno.turno1 || 0) + (r.horasPorTurno.turno2 || 0) + (r.horasPorTurno.turno3 || 0);
+        if (totBase > 0) {
+          t1 += h * ((r.horasPorTurno.turno1 || 0) / totBase);
+          t2 += h * ((r.horasPorTurno.turno2 || 0) / totBase);
+          t3 += h * ((r.horasPorTurno.turno3 || 0) / totBase);
+        } else {
+          t1 += h;
+        }
       } else if (r.turno) {
-        const h = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
         const norm = r.turno.toLowerCase();
         const has1 = norm.includes('1er') || norm.includes('primer');
         const has2 = norm.includes('2do') || norm.includes('segundo');
@@ -487,6 +521,8 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
         } else {
           t1 += h;
         }
+      } else {
+        t1 += h;
       }
     }
 
@@ -521,7 +557,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
         },
       ],
     };
-  }, [filteredMatrixRecords]);
+  }, [filteredMatrixRecords, metricMode]);
 
   // Gráfica 1: Concentrado Mensual (M)
   const monthlyData = useMemo(() => {
@@ -534,8 +570,8 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     let hasAnyData = false;
 
     for (const r of filteredMatrixRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
-      if (hTot <= 0) continue;
+      const h = getRecordHours(r);
+      if (h <= 0) continue;
 
       let mIdx = -1;
       if (r.monthNumber && r.monthNumber >= 1 && r.monthNumber <= 12) {
@@ -547,13 +583,13 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
       }
 
       if (mIdx >= 0 && mIdx < 12) {
-        monthSums[mIdx] += hTot;
-        grandTotal += hTot;
+        monthSums[mIdx] += h;
+        grandTotal += h;
         hasAnyData = true;
       }
     }
 
-    if (!hasAnyData && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
+    if (!hasAnyData && metricMode !== 'PROLONGACION' && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
       for (const r of kpis.filteredOvertime) {
         const h = r.hours || 0;
         if (h <= 0) continue;
@@ -584,7 +620,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     }
 
     return { data, grandTotal: roundedGrandTotal };
-  }, [filteredMatrixRecords, kpis.filteredOvertime]);
+  }, [filteredMatrixRecords, kpis.filteredOvertime, metricMode]);
 
   // Gráfica 1: Concentrado Semanal (S)
   const weeklyData = useMemo(() => {
@@ -593,8 +629,8 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     let hasAnyData = false;
 
     for (const r of filteredMatrixRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
-      if (hTot <= 0) continue;
+      const h = getRecordHours(r);
+      if (h <= 0) continue;
 
       let wNum: number | undefined = undefined;
       if (r.weekNumber && r.weekNumber > 0 && r.weekNumber <= 53) {
@@ -607,13 +643,13 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
       }
 
       if (wNum !== undefined) {
-        weekMap.set(wNum, (weekMap.get(wNum) || 0) + hTot);
-        grandTotal += hTot;
+        weekMap.set(wNum, (weekMap.get(wNum) || 0) + h);
+        grandTotal += h;
         hasAnyData = true;
       }
     }
 
-    if (!hasAnyData && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
+    if (!hasAnyData && metricMode !== 'PROLONGACION' && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
       for (const r of kpis.filteredOvertime) {
         const h = r.hours || 0;
         if (h <= 0) continue;
@@ -638,7 +674,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     });
 
     return { data, grandTotal: roundedGrandTotal };
-  }, [filteredMatrixRecords, kpis.filteredOvertime]);
+  }, [filteredMatrixRecords, kpis.filteredOvertime, metricMode]);
 
   // Gráfica 5: Análisis de Tiempo Extra por Líder (sumando todas sus áreas asignadas)
   const leaderOvertimeData = useMemo(() => {
@@ -696,14 +732,14 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
     };
 
     for (const r of filteredMatrixRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
-      if (hTot <= 0) continue;
+      const h = getRecordHours(r);
+      if (h <= 0) continue;
 
       const leader = resolveLeader(r);
       if (isInvalidLeaderName(leader)) continue;
 
-      leaderHoursMap.set(leader, (leaderHoursMap.get(leader) || 0) + hTot);
-      grandTotal += hTot;
+      leaderHoursMap.set(leader, (leaderHoursMap.get(leader) || 0) + h);
+      grandTotal += h;
 
       if (!leaderDeptsMap.has(leader)) {
         leaderDeptsMap.set(leader, new Set<string>());
@@ -713,7 +749,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
       }
     }
 
-    if (grandTotal === 0 && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
+    if (grandTotal === 0 && metricMode !== 'PROLONGACION' && kpis.filteredOvertime && kpis.filteredOvertime.length > 0) {
       for (const r of kpis.filteredOvertime) {
         const h = r.hours || 0;
         if (h <= 0) continue;
@@ -762,7 +798,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
       data,
       grandTotal: roundedGrandTotal,
     };
-  }, [filteredMatrixRecords, kpis.filteredOvertime, leaderToDeptMap]);
+  }, [filteredMatrixRecords, kpis.filteredOvertime, leaderToDeptMap, metricMode]);
 
   const columns = useMemo<ColumnDef<OvertimeRecord>[]>(
     () => [
@@ -891,23 +927,12 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
             <span className="px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
               Módulo de Tiempo Extra
             </span>
-            <span className="text-xs text-slate-500">Cálculo de horas cronológicas exactas</span>
             <span className="px-2 py-0.5 rounded text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center gap-1">
               <i className="bi bi-funnel-fill text-[11px] text-emerald-600"></i>
               <span>{summaryKPIs.uniqueCollaborators} trabajadores ({summaryKPIs.totalRecords} registros) en selección</span>
             </span>
           </div>
           <h2 className="text-lg sm:text-2xl font-bold text-slate-900">Análisis y Auditoría de Tiempo Extra</h2>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Sincronización multi-hoja de la Matriz Semanal y desglose de Horas Extra vs Prolongación de jornada.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-900 text-xs font-mono font-bold">
-            <i className="bi bi-file-earmark-spreadsheet-fill text-emerald-600"></i>
-            <span>Google Sheets (Nube) + 'Registro_Prolongacion.xlsx'</span>
-          </div>
         </div>
       </div>
 
@@ -933,13 +958,20 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
           </div>
         </div>
 
-        {/* 2. Horas Extra Totales */}
-        <div className="bg-white p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-700">
+        {/* 2. Horas Extra Totales (Selector Interactivo) */}
+        <button
+          type="button"
+          onClick={() => setMetricMode('TOTAL')}
+          className={`text-left p-3 sm:p-5 rounded-xl sm:rounded-2xl border transition-all duration-200 flex flex-col justify-between cursor-pointer focus:outline-none ${metricMode === 'TOTAL'
+              ? 'bg-gradient-to-br from-indigo-50/90 via-indigo-100/40 to-blue-50/90 border-indigo-400 ring-2 ring-indigo-500/40 shadow-md shadow-indigo-100/50 scale-[1.01]'
+              : 'bg-white border-slate-200 hover:border-indigo-200 hover:bg-slate-50/60 shadow-sm'
+            }`}
+        >
+          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2 w-full">
+            <span className={`text-[11px] sm:text-xs font-bold uppercase tracking-wider ${metricMode === 'TOTAL' ? 'text-indigo-900' : 'text-slate-700'}`}>
               Horas Extra Totales
             </span>
-            <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+            <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${metricMode === 'TOTAL' ? 'bg-indigo-600 text-white shadow-xs' : 'bg-indigo-50 text-indigo-600'}`}>
               <i className="bi bi-clock-fill text-xs sm:text-sm"></i>
             </span>
           </div>
@@ -947,19 +979,29 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
             <div className="text-xl sm:text-2xl lg:text-3xl font-extrabold leading-tight text-indigo-600">
               {summaryKPIs.totalHoras.toFixed(1)} hrs
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug">
-              de <strong className="text-slate-700">{globalKPIs.totalHoras.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalHoras, globalKPIs.totalHoras)}%)
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug flex items-center justify-between">
+              <span>de <strong className="text-slate-700">{globalKPIs.totalHoras.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalHoras, globalKPIs.totalHoras)}%)</span>
+              {metricMode === 'TOTAL' && (
+                <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider bg-indigo-200/60 px-1.5 py-0.2 rounded">Activo</span>
+              )}
             </div>
           </div>
-        </div>
+        </button>
 
-        {/* 3. Horas Extra */}
-        <div className="bg-white p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-700">
+        {/* 3. Horas Extra (Selector Interactivo) */}
+        <button
+          type="button"
+          onClick={() => setMetricMode('NORMAL')}
+          className={`text-left p-3 sm:p-5 rounded-xl sm:rounded-2xl border transition-all duration-200 flex flex-col justify-between cursor-pointer focus:outline-none ${metricMode === 'NORMAL'
+              ? 'bg-gradient-to-br from-sky-50/90 via-sky-100/40 to-blue-50/90 border-sky-400 ring-2 ring-sky-500/40 shadow-md shadow-sky-100/50 scale-[1.01]'
+              : 'bg-white border-slate-200 hover:border-sky-200 hover:bg-slate-50/60 shadow-sm'
+            }`}
+        >
+          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2 w-full">
+            <span className={`text-[11px] sm:text-xs font-bold uppercase tracking-wider ${metricMode === 'NORMAL' ? 'text-sky-900' : 'text-slate-700'}`}>
               Horas Extra
             </span>
-            <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+            <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${metricMode === 'NORMAL' ? 'bg-sky-600 text-white shadow-xs' : 'bg-sky-50 text-sky-600'}`}>
               <i className="bi bi-lightning-charge-fill text-xs sm:text-sm"></i>
             </span>
           </div>
@@ -967,19 +1009,29 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
             <div className="text-xl sm:text-2xl lg:text-3xl font-extrabold leading-tight text-sky-600">
               {summaryKPIs.totalNormal.toFixed(1)} hrs
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug">
-              de <strong className="text-slate-700">{globalKPIs.totalNormal.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalNormal, globalKPIs.totalNormal)}%)
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug flex items-center justify-between">
+              <span>de <strong className="text-slate-700">{globalKPIs.totalNormal.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalNormal, globalKPIs.totalNormal)}%)</span>
+              {metricMode === 'NORMAL' && (
+                <span className="text-[10px] font-bold text-sky-700 uppercase tracking-wider bg-sky-200/60 px-1.5 py-0.2 rounded">Activo</span>
+              )}
             </div>
           </div>
-        </div>
+        </button>
 
-        {/* 4. Prolongación de jornada */}
-        <div className="bg-white p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
-          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2">
-            <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-700">
+        {/* 4. Prolongación de jornada (Selector Interactivo) */}
+        <button
+          type="button"
+          onClick={() => setMetricMode('PROLONGACION')}
+          className={`text-left p-3 sm:p-5 rounded-xl sm:rounded-2xl border transition-all duration-200 flex flex-col justify-between cursor-pointer focus:outline-none ${metricMode === 'PROLONGACION'
+              ? 'bg-gradient-to-br from-amber-50/90 via-amber-100/40 to-orange-50/90 border-amber-400 ring-2 ring-amber-500/40 shadow-md shadow-amber-100/50 scale-[1.01]'
+              : 'bg-white border-slate-200 hover:border-amber-200 hover:bg-slate-50/60 shadow-sm'
+            }`}
+        >
+          <div className="flex items-center justify-between text-slate-500 mb-1.5 sm:mb-2 w-full">
+            <span className={`text-[11px] sm:text-xs font-bold uppercase tracking-wider ${metricMode === 'PROLONGACION' ? 'text-amber-900' : 'text-slate-700'}`}>
               Prolongación jornada
             </span>
-            <span className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+            <span className={`w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${metricMode === 'PROLONGACION' ? 'bg-amber-600 text-white shadow-xs' : 'bg-amber-50 text-amber-600'}`}>
               <i className="bi bi-hourglass-split text-xs sm:text-sm"></i>
             </span>
           </div>
@@ -987,11 +1039,14 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
             <div className="text-xl sm:text-2xl lg:text-3xl font-extrabold leading-tight text-amber-600">
               {summaryKPIs.totalProlongacion.toFixed(1)} hrs
             </div>
-            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug">
-              de <strong className="text-slate-700">{globalKPIs.totalProlongacion.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalProlongacion, globalKPIs.totalProlongacion)}%)
+            <div className="text-[10px] sm:text-[11px] text-slate-500 mt-1 leading-snug flex items-center justify-between">
+              <span>de <strong className="text-slate-700">{globalKPIs.totalProlongacion.toFixed(1)}</strong> hrs ({calcPct(summaryKPIs.totalProlongacion, globalKPIs.totalProlongacion)}%)</span>
+              {metricMode === 'PROLONGACION' && (
+                <span className="text-[10px] font-bold text-amber-700 uppercase tracking-wider bg-amber-200/60 px-1.5 py-0.2 rounded">Activo</span>
+              )}
             </div>
           </div>
-        </div>
+        </button>
 
         {/* 5. Trabajadores Únicos */}
         <div className="col-span-2 sm:col-span-1 lg:col-span-1 bg-white p-3 sm:p-5 rounded-xl sm:rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between">
@@ -1050,18 +1105,6 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
         >
           <span aria-hidden="true">📈</span>
           <span>Métricas y Tendencias Gráficas</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab('pending')}
-          className={`whitespace-nowrap shrink-0 text-xs sm:text-sm px-3 py-2 font-bold rounded-lg transition-all flex items-center gap-2 ${activeTab === 'pending'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'bg-white text-slate-700 hover:bg-slate-50 border border-slate-200'
-            }`}
-        >
-          <span aria-hidden="true">🕒</span>
-          <span>Solicitudes Pendientes ({pendingRecords.length})</span>
         </button>
       </div>
 
@@ -1165,359 +1208,164 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Gráfica 1: Horas Extra por Departamento */}
             <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex flex-col justify-between">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <span>Horas Extra por Departamento</span>
-                    <span className="text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full font-bold">
-                      {deptOvertimeData.grandTotal.toFixed(1)} hrs tot.
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Departamentos ordenados de mayor a menor con horas y porcentaje (%)
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setDeptChartType('bar')}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${deptChartType === 'bar' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    <span>📊</span>
-                    <span>Barras</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeptChartType('pie')}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${deptChartType === 'pie' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    <span>🥧</span>
-                    <span>Pastel</span>
-                  </button>
-                </div>
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span>Horas Extra por Departamento</span>
+                  <span className="text-[10px] font-mono bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full font-bold">
+                    {deptOvertimeData.grandTotal.toFixed(1)} hrs tot.
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Departamentos ordenados de mayor a menor con horas y porcentaje (%)
+                </p>
               </div>
 
               <div className="h-72 w-full min-w-0 flex items-center justify-center">
                 {deptOvertimeData.data.length > 0 ? (
-                  deptChartType === 'bar' ? (
-                    <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                      <BarChart
-                        data={deptOvertimeData.data.slice(0, 8)}
-                        layout="vertical"
-                        margin={{ left: 10, right: 40, top: 10, bottom: 10 }}
-                        barCategoryGap="12%"
-                      >
-                        <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
-                        <XAxis type="number" tick={{ fontSize: 11 }} unit=" h" />
-                        <YAxis
-                          dataKey="department"
-                          type="category"
-                          tick={{ fontSize: 10 }}
-                          width={110}
-                          tickFormatter={(val) => (val.length > 16 ? `${val.slice(0, 14)}...` : val)}
-                        />
-                        <Tooltip
-                          formatter={(val: any, _name: any, item: any) => [
-                            `${val} hrs (${item.payload.percentage}%)`,
-                            'Horas Extra',
-                          ]}
-                          labelFormatter={(l) => `Departamento: ${l}`}
-                        />
-                        <Bar dataKey="hours" name="Horas" barSize={22} radius={[0, 4, 4, 0]}>
-                          <LabelList
-                            dataKey="hours"
-                            position="right"
-                            formatter={(val: any) => `${Number(val) % 1 === 0 ? Number(val) : Number(val).toFixed(1)} hrs`}
-                            style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
-                          />
-                          {deptOvertimeData.data.slice(0, 8).map((entry, idx) => (
-                            <Cell key={`dept-b-${idx}`} fill={entry.color} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={deptOvertimeData.data.slice(0, 8)}
+                  <ResponsiveContainer minWidth={0} width="100%" height="100%">
+                    <BarChart
+                      data={deptOvertimeData.data.slice(0, 8)}
+                      layout="vertical"
+                      margin={{ left: 10, right: 40, top: 10, bottom: 10 }}
+                      barCategoryGap="12%"
+                    >
+                      <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#f1f5f9" />
+                      <XAxis type="number" tick={{ fontSize: 11 }} unit=" h" />
+                      <YAxis
+                        dataKey="department"
+                        type="category"
+                        tick={{ fontSize: 10 }}
+                        width={110}
+                        tickFormatter={(val) => (val.length > 16 ? `${val.slice(0, 14)}...` : val)}
+                      />
+                      <Tooltip
+                        formatter={(val: any, _name: any, item: any) => [
+                          `${val} hrs (${item.payload.percentage}%)`,
+                          'Horas Extra',
+                        ]}
+                        labelFormatter={(l) => `Departamento: ${l}`}
+                      />
+                      <Bar dataKey="hours" name="Horas" barSize={22} radius={[0, 4, 4, 0]}>
+                        <LabelList
                           dataKey="hours"
-                          nameKey="department"
-                          innerRadius={50}
-                          outerRadius={80}
-                          paddingAngle={3}
-                        >
-                          {deptOvertimeData.data.slice(0, 8).map((entry, idx) => (
-                            <Cell key={`dept-p-${idx}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(val: any, name: any, item: any) => [
-                            `${val} hrs (${item.payload.percentage}%)`,
-                            name,
-                          ]}
+                          position="right"
+                          formatter={(val: any) => `${Number(val) % 1 === 0 ? Number(val) : Number(val).toFixed(1)} hrs`}
+                          style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
                         />
-                        <Legend wrapperStyle={{ fontSize: 10 }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  )
+                        {deptOvertimeData.data.slice(0, 8).map((entry, idx) => (
+                          <Cell key={`dept-b-${idx}`} fill={entry.color} />
+                        ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
                 ) : (
                   <div className="text-xs text-slate-400">Sin datos departamentales en la selección</div>
                 )}
               </div>
-
-              {/* Badges footer con top departamentos */}
-              {deptOvertimeData.data.length > 0 && (
-                <div className="mt-3 pt-3 border-t border-slate-100 flex items-center gap-1.5 flex-wrap text-[11px]">
-                  {deptOvertimeData.data.slice(0, 4).map((d, i) => (
-                    <span
-                      key={i}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700"
-                    >
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: d.color }}></span>
-                      <strong className="truncate max-w-[90px]">{d.department}:</strong>
-                      <span>{d.hours}h ({d.percentage}%)</span>
-                    </span>
-                  ))}
-                  {deptOvertimeData.data.length > 4 && (
-                    <span className="text-[10px] text-slate-400">
-                      +{deptOvertimeData.data.length - 4} más
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
 
             {/* Gráfica 2: Turnos con Mayor Solicitud de Tiempo Extra */}
             <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex flex-col justify-between">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <span>Turnos con Mayor Solicitud de Tiempo Extra</span>
-                    <span className="text-[10px] font-mono bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-full font-bold">
-                      {shiftDistributionData.grandTotal.toFixed(1)} hrs tot.
-                    </span>
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Volumen de horas y porcentaje (%) de participación por turno de trabajo
-                  </p>
-                </div>
-                <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setShiftChartType('bar')}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${shiftChartType === 'bar' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    <span>📊</span>
-                    <span>Barras</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShiftChartType('pie')}
-                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${shiftChartType === 'pie' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                  >
-                    <span>🥧</span>
-                    <span>Pastel</span>
-                  </button>
-                </div>
+              <div className="mb-3">
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <span>Turnos con Mayor Solicitud de Tiempo Extra</span>
+                  <span className="text-[10px] font-mono bg-purple-50 text-purple-700 border border-purple-200 px-2 py-0.5 rounded-full font-bold">
+                    {shiftDistributionData.grandTotal.toFixed(1)} hrs tot.
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Volumen de horas y porcentaje (%) de participación por turno de trabajo
+                </p>
               </div>
 
               <div className="h-72 w-full min-w-0 flex items-center justify-center">
                 {shiftDistributionData.grandTotal > 0 ? (
-                  shiftChartType === 'bar' ? (
-                    <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                      <BarChart data={shiftDistributionData.data} margin={{ top: 25, right: 15, left: 0, bottom: 10 }} barCategoryGap="10%">
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                        <XAxis dataKey="shortName" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} unit=" h" />
-                        <Tooltip
-                          formatter={(val: any, _name: any, item: any) => [
-                            `${val} hrs (${item.payload.percentage}%)`,
-                            item.payload.description ? `Horario: ${item.payload.description}` : 'Horas',
-                          ]}
-                          labelFormatter={(l) => `Turno: ${l}`}
-                        />
-                        <Bar dataKey="hours" name="Horas" maxBarSize={160} radius={[6, 6, 0, 0]}>
-                          <LabelList
-                            dataKey="hours"
-                            position="top"
-                            formatter={(val: any) => `${Number(val) % 1 === 0 ? Number(val) : Number(val).toFixed(1)} hrs`}
-                            style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
-                          />
-                          {shiftDistributionData.data.map((entry, idx) => (
-                            <Cell key={`shift-b-${idx}`} fill={entry.color} />
-                          ))}
-                        </Bar>
-                      </BarChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={shiftDistributionData.data}
-                          dataKey="hours"
-                          nameKey="turno"
-                          innerRadius={50}
-                          outerRadius={80}
-                          paddingAngle={4}
-                        >
-                          {shiftDistributionData.data.map((entry, idx) => (
-                            <Cell key={`shift-p-${idx}`} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(val: any, name: any, item: any) => [
-                            `${val} hrs (${item.payload.percentage}%)`,
-                            name,
-                          ]}
-                        />
-                        <Legend wrapperStyle={{ fontSize: 11 }} />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  )
-                ) : (
-                  <div className="text-xs text-slate-400">Sin datos de turnos en la selección</div>
-                )}
-              </div>
-
-              {/* Desglose de Turnos footer */}
-              <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center text-xs">
-                {shiftDistributionData.data.map((item, i) => (
-                  <div key={i} className="p-1.5 rounded-lg bg-slate-50 border border-slate-100">
-                    <div className="text-[10px] font-bold text-slate-500 uppercase flex items-center justify-center gap-1">
-                      <span className="w-2 h-2 rounded-full" style={{ backgroundColor: item.color }}></span>
-                      {item.shortName}
-                    </div>
-                    <div className="font-bold text-slate-900 mt-0.5">{item.hours} hrs</div>
-                    <div className="text-[10px] text-slate-500 font-semibold">{item.percentage}%</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* Bloque Medio: Gráfica 3: Distribución por Día de la Semana */}
-          <div className="w-full bg-white p-6 rounded-2xl border border-slate-100 shadow-sm flex flex-col justify-between">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                  <span>Distribución por Día de la Semana</span>
-                  <span className="text-xs font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full font-bold">
-                    {dailyDistributionData.grandTotal.toFixed(1)} hrs tot.
-                  </span>
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Desglose diario (Lunes a Domingo) con total de horas y porcentaje (%)
-                </p>
-              </div>
-              <div className="flex items-center gap-1 bg-slate-100 p-0.5 rounded-lg border border-slate-200 self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => setDayChartType('bar')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${dayChartType === 'bar' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                >
-                  <span>📊</span>
-                  <span>Barras</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setDayChartType('pie')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1 cursor-pointer ${dayChartType === 'pie' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                >
-                  <span>🥧</span>
-                  <span>Pastel</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="h-72 w-full min-w-0 flex items-center justify-center">
-              {dailyDistributionData.grandTotal > 0 ? (
-                dayChartType === 'bar' ? (
                   <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                    <BarChart data={dailyDistributionData.data} margin={{ top: 25, right: 15, left: 0, bottom: 10 }} barCategoryGap="8%">
+                    <BarChart data={shiftDistributionData.data} margin={{ top: 25, right: 15, left: 0, bottom: 10 }} barCategoryGap="10%">
                       <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                      <XAxis
-                        dataKey="dayName"
-                        tick={{ fontSize: 11 }}
-                        tickFormatter={(val, idx) => {
-                          const item = dailyDistributionData.data[idx];
-                          return item?.dateLabel ? `${val} (${item.dateLabel})` : val;
-                        }}
-                      />
+                      <XAxis dataKey="shortName" tick={{ fontSize: 11 }} />
                       <YAxis tick={{ fontSize: 11 }} unit=" h" />
                       <Tooltip
                         formatter={(val: any, _name: any, item: any) => [
                           `${val} hrs (${item.payload.percentage}%)`,
-                          item.payload.date ? `Fecha: ${item.payload.date}` : 'Horas',
+                          item.payload.description ? `Horario: ${item.payload.description}` : 'Horas',
                         ]}
-                        labelFormatter={(l, items) => {
-                          const item = items?.[0]?.payload;
-                          return item?.date ? `${l} — ${item.date}` : String(l);
-                        }}
+                        labelFormatter={(l) => `Turno: ${l}`}
                       />
-                      <Bar dataKey="hours" name="Horas" maxBarSize={150} radius={[6, 6, 0, 0]}>
+                      <Bar dataKey="hours" name="Horas" maxBarSize={160} radius={[6, 6, 0, 0]}>
                         <LabelList
                           dataKey="hours"
                           position="top"
                           formatter={(val: any) => `${Number(val) % 1 === 0 ? Number(val) : Number(val).toFixed(1)} hrs`}
                           style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
                         />
-                        {dailyDistributionData.data.map((entry, idx) => (
-                          <Cell key={`day-b-${idx}`} fill={entry.color} />
+                        {shiftDistributionData.data.map((entry, idx) => (
+                          <Cell key={`shift-b-${idx}`} fill={entry.color} />
                         ))}
                       </Bar>
                     </BarChart>
                   </ResponsiveContainer>
                 ) : (
-                  <ResponsiveContainer minWidth={0} width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={dailyDistributionData.data.filter((d) => d.hours > 0)}
+                  <div className="text-xs text-slate-400">Sin datos de turnos en la selección</div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Bloque Medio: Gráfica 3: Distribución por Día de la Semana */}
+          <div className="w-full bg-white p-6 rounded-2xl border border-slate-100 shadow-sm flex flex-col justify-between">
+            <div className="mb-4">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <span>Distribución por Día de la Semana</span>
+                <span className="text-xs font-mono bg-emerald-50 text-emerald-700 border border-emerald-200 px-2.5 py-0.5 rounded-full font-bold">
+                  {dailyDistributionData.grandTotal.toFixed(1)} hrs tot.
+                </span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Desglose diario (Lunes a Domingo) con total de horas y porcentaje (%)
+              </p>
+            </div>
+
+            <div className="h-72 w-full min-w-0 flex items-center justify-center">
+              {dailyDistributionData.grandTotal > 0 ? (
+                <ResponsiveContainer minWidth={0} width="100%" height="100%">
+                  <BarChart data={dailyDistributionData.data} margin={{ top: 25, right: 15, left: 0, bottom: 10 }} barCategoryGap="8%">
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis
+                      dataKey="dayName"
+                      tick={{ fontSize: 11 }}
+                      tickFormatter={(val, idx) => {
+                        const item = dailyDistributionData.data[idx];
+                        return item?.dateLabel ? `${val} (${item.dateLabel})` : val;
+                      }}
+                    />
+                    <YAxis tick={{ fontSize: 11 }} unit=" h" />
+                    <Tooltip
+                      formatter={(val: any, _name: any, item: any) => [
+                        `${val} hrs (${item.payload.percentage}%)`,
+                        item.payload.date ? `Fecha: ${item.payload.date}` : 'Horas',
+                      ]}
+                      labelFormatter={(l, items) => {
+                        const item = items?.[0]?.payload;
+                        return item?.date ? `${l} — ${item.date}` : String(l);
+                      }}
+                    />
+                    <Bar dataKey="hours" name="Horas" maxBarSize={150} radius={[6, 6, 0, 0]}>
+                      <LabelList
                         dataKey="hours"
-                        nameKey="fullLabel"
-                        innerRadius={60}
-                        outerRadius={95}
-                        paddingAngle={3}
-                      >
-                        {dailyDistributionData.data.filter((d) => d.hours > 0).map((entry, idx) => (
-                          <Cell key={`day-p-${idx}`} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        formatter={(val: any, name: any, item: any) => [
-                          `${val} hrs (${item.payload.percentage}%)`,
-                          item.payload.fullLabel,
-                        ]}
+                        position="top"
+                        formatter={(val: any) => `${Number(val) % 1 === 0 ? Number(val) : Number(val).toFixed(1)} hrs`}
+                        style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
                       />
-                      <Legend wrapperStyle={{ fontSize: 11 }} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                )
+                      {dailyDistributionData.data.map((entry, idx) => (
+                        <Cell key={`day-b-${idx}`} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
               ) : (
                 <div className="text-xs text-slate-400">Sin desglose diario con horas en la selección</div>
               )}
-            </div>
-
-            {/* Días footer badges */}
-            <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-center text-xs">
-              {dailyDistributionData.data.map((d, i) => (
-                <div key={i} className="p-2 rounded-lg bg-slate-50 border border-slate-100">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase truncate">
-                    {d.dayName}
-                  </div>
-                  {d.dateLabel && (
-                    <div className="text-[10px] text-slate-400 font-mono">{d.dateLabel}</div>
-                  )}
-                  <div className="font-bold text-slate-900 mt-0.5">{d.hours} hrs</div>
-                  <div className="text-[10px] text-slate-500 font-semibold">{d.percentage}%</div>
-                </div>
-              ))}
             </div>
           </div>
 
@@ -1745,33 +1593,7 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = ({
           </div>
         </div>
       )}
-
-
-      {/* Sub-view 4: Tabla de Solicitudes Pendientes */}
-      {activeTab === 'pending' && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900">
-                Tabla Informativa de Solicitudes Pendientes (TanStack Table)
-              </h3>
-              <span className="px-2 py-0.5 text-xs font-semibold bg-amber-100 text-amber-800 rounded-full">
-                {pendingRecords.length} pendientes
-              </span>
-            </div>
-            <span className="text-xs text-slate-500">Ordenamiento por columna, búsqueda y paginación reactiva</span>
-          </div>
-
-          <DataTable
-            columns={columns}
-            data={pendingRecords}
-            searchPlaceholder="Buscar por empleado, área, líder o motivo..."
-            defaultPageSize={10}
-            emptyMessage="No hay solicitudes pendientes en el rango de filtros seleccionado."
-          />
-        </div>
-      )}
     </div>
   );
-};
+});
 

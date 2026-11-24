@@ -17,14 +17,11 @@ import {
 import {
   BarChart,
   Bar,
-  PieChart,
-  Pie,
   Cell,
   XAxis,
   YAxis,
   CartesianGrid,
   Tooltip,
-  Legend,
   ResponsiveContainer,
   LabelList,
 } from 'recharts';
@@ -73,7 +70,7 @@ const DEFAULT_FILTER_FALLBACK: GlobalFilterState = {
   searchTerm: '',
 };
 
-export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
+export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = React.memo(({
   kpis,
   thresholds,
   onNavigate,
@@ -85,10 +82,6 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
   filters = DEFAULT_FILTER_FALLBACK,
   leaderToDeptMap,
 }) => {
-  // Selector de visualización (Barras vs Pastel) independiente para cada gráfica
-  const [otChartType, setOtChartType] = useState<'bar' | 'pie'>('bar');
-  const [absChartType, setAbsChartType] = useState<'bar' | 'pie'>('bar');
-
   // Detalle desplegable de tabla para cada gráfica
   const [showOtTable, setShowOtTable] = useState(false);
   const [showAbsTable, setShowAbsTable] = useState(false);
@@ -348,14 +341,14 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* 2 GRÁFICAS INTERACTIVAS CON SWITCH BARRAS / PASTEL                         */}
+      {/* 2 GRÁFICAS INTERACTIVAS DE BARRAS                                         */}
       {/* Regla Estricta: Responden ÚNICAMENTE a Semana ISO 8601 y Mes              */}
       {/* ========================================================================= */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
         {/* GRÁFICA 1: TIEMPO EXTRA POR DEPARTAMENTO */}
         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between min-w-0">
           <div>
-            {/* Header con Título, Regla de Filtrado y Switch Barras / Pastel */}
+            {/* Header con Título y Regla de Filtrado */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
                 <div className="flex items-center gap-2">
@@ -368,105 +361,48 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
                   Comparativa completa ordenada de mayor a menor ({periodLabel})
                 </p>
               </div>
-
-              {/* Segmented Control / Toggle Switch */}
-              <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100 shrink-0 self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => setOtChartType('bar')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                    otChartType === 'bar'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Ver Gráfica de Barras"
-                >
-                  <i className="bi bi-bar-chart-fill"></i>
-                  <span>Barras</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOtChartType('pie')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                    otChartType === 'pie'
-                      ? 'bg-white text-blue-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Ver Gráfica de Pastel"
-                >
-                  <i className="bi bi-pie-chart-fill"></i>
-                  <span>Pastel</span>
-                </button>
-              </div>
             </div>
 
             {/* Contenedor Gráfico */}
             <div className="h-[230px] sm:h-[300px] lg:h-[340px] w-full min-w-0">
               {overtimeChart.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
-                  {otChartType === 'bar' ? (
-                    <BarChart
-                      data={overtimeChart.slice(0, 10)}
-                      margin={{ top: 25, right: 10, left: -15, bottom: 25 }}
+                  <BarChart
+                    data={overtimeChart.slice(0, 10)}
+                    margin={{ top: 25, right: 10, left: -15, bottom: 25 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis
+                      dataKey="department"
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      interval={0}
+                      angle={-35}
+                      textAnchor="end"
+                      height={55}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(val) => `${val}h`}
+                    />
+                    <Tooltip content={<CustomOvertimeTooltip />} />
+                    <Bar
+                      dataKey="hours"
+                      name="Horas TE"
+                      fill="#3b82f6"
+                      radius={[4, 4, 0, 0]}
                     >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                      <XAxis
-                        dataKey="department"
-                        tick={{ fontSize: 10, fill: '#64748b' }}
-                        interval={0}
-                        angle={-35}
-                        textAnchor="end"
-                        height={55}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 10, fill: '#64748b' }}
-                        tickFormatter={(val) => `${val}h`}
-                      />
-                      <Tooltip content={<CustomOvertimeTooltip />} />
-                      <Bar
+                      <LabelList
                         dataKey="hours"
-                        name="Horas TE"
-                        fill="#3b82f6"
-                        radius={[4, 4, 0, 0]}
-                      >
-                        <LabelList
-                          dataKey="hours"
-                          position="top"
-                          formatter={(val: any) => {
-                            const num = Number(val) || 0;
-                            const formatted = num % 1 === 0 ? num.toString() : num.toFixed(1);
-                            return `${formatted} hrs`;
-                          }}
-                          style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
-                        />
-                      </Bar>
-                    </BarChart>
-                  ) : (
-                    <PieChart>
-                      <Pie
-                        data={overtimeChart.slice(0, 8)}
-                        dataKey="hours"
-                        nameKey="department"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={95}
-                        innerRadius={35}
-                        paddingAngle={2}
-                      >
-                        {overtimeChart.slice(0, 8).map((_, index) => (
-                          <Cell
-                            key={`cell-${index}`}
-                            fill={PIE_COLORS[index % PIE_COLORS.length]}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<CustomOvertimeTooltip />} />
-                      <Legend
-                        wrapperStyle={{ fontSize: 11, paddingTop: 6 }}
-                        formatter={(value) => <span className="text-slate-700">{value}</span>}
+                        position="top"
+                        formatter={(val: any) => {
+                          const num = Number(val) || 0;
+                          const formatted = num % 1 === 0 ? num.toString() : num.toFixed(1);
+                          return `${formatted} hrs`;
+                        }}
+                        style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
                       />
-                    </PieChart>
-                  )}
+                    </Bar>
+                  </BarChart>
                 </ResponsiveContainer>
               ) : (
                 <div className="h-full flex flex-col items-center justify-center text-xs text-slate-400">
@@ -537,7 +473,7 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
         {/* GRÁFICA 2: AUSENTISMO POR DEPARTAMENTO */}
         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex flex-col justify-between min-w-0">
           <div>
-            {/* Header con Título, Regla de Filtrado y Switch Barras / Pastel */}
+            {/* Header con Título y Regla de Filtrado */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
                 <div className="flex items-center gap-2">
@@ -550,104 +486,47 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
                   Total de ausencias ordenadas de mayor a menor ({periodLabel})
                 </p>
               </div>
-
-              {/* Segmented Control / Toggle Switch */}
-              <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-100 shrink-0 self-start sm:self-auto">
-                <button
-                  type="button"
-                  onClick={() => setAbsChartType('bar')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                    absChartType === 'bar'
-                      ? 'bg-white text-rose-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Ver Gráfica de Barras"
-                >
-                  <i className="bi bi-bar-chart-fill"></i>
-                  <span>Barras</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setAbsChartType('pie')}
-                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                    absChartType === 'pie'
-                      ? 'bg-white text-rose-700 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  title="Ver Gráfica de Pastel"
-                >
-                  <i className="bi bi-pie-chart-fill"></i>
-                  <span>Pastel</span>
-                </button>
-              </div>
             </div>
 
             {/* Contenedor Gráfico */}
             <div className="h-[230px] sm:h-[300px] lg:h-[340px] w-full min-w-0">
               {absenceChart.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} debounce={50}>
-                  {absChartType === 'bar' ? (
-                    <BarChart
-                      data={absenceChart.slice(0, 10)}
-                      margin={{ top: 25, right: 10, left: -15, bottom: 25 }}
+                  <BarChart
+                    data={absenceChart.slice(0, 10)}
+                    margin={{ top: 25, right: 10, left: -15, bottom: 25 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis
+                      dataKey="department"
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      interval={0}
+                      angle={-35}
+                      textAnchor="end"
+                      height={55}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#64748b' }}
+                      tickFormatter={(val) => `${val}`}
+                    />
+                    <Tooltip content={<CustomAbsenceTooltip />} />
+                    <Bar
+                      dataKey="absences"
+                      name="Ausencias"
+                      fill="#e11d48"
+                      radius={[4, 4, 0, 0]}
                     >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
-                      <XAxis
-                        dataKey="department"
-                        tick={{ fontSize: 10, fill: '#64748b' }}
-                        interval={0}
-                        angle={-35}
-                        textAnchor="end"
-                        height={55}
-                      />
-                      <YAxis
-                        tick={{ fontSize: 10, fill: '#64748b' }}
-                        tickFormatter={(val) => `${val}`}
-                      />
-                      <Tooltip content={<CustomAbsenceTooltip />} />
-                      <Bar
+                      <LabelList
                         dataKey="absences"
-                        name="Ausencias"
-                        fill="#e11d48"
-                        radius={[4, 4, 0, 0]}
-                      >
-                        <LabelList
-                          dataKey="absences"
-                          position="top"
-                          formatter={(val: any) => {
-                            const num = Number(val) || 0;
-                            return num % 1 === 0 ? num.toString() : num.toFixed(1);
-                          }}
-                          style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
-                        />
-                      </Bar>
-                    </BarChart>
-                  ) : (
-                    <PieChart>
-                      <Pie
-                        data={absenceChart.slice(0, 8)}
-                        dataKey="absences"
-                        nameKey="department"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={95}
-                        innerRadius={35}
-                        paddingAngle={2}
-                      >
-                        {absenceChart.slice(0, 8).map((_, index) => (
-                          <Cell
-                            key={`cell-abs-${index}`}
-                            fill={PIE_COLORS[index % PIE_COLORS.length]}
-                          />
-                        ))}
-                      </Pie>
-                      <Tooltip content={<CustomAbsenceTooltip />} />
-                      <Legend
-                        wrapperStyle={{ fontSize: 11, paddingTop: 6 }}
-                        formatter={(value) => <span className="text-slate-700">{value}</span>}
+                        position="top"
+                        formatter={(val: any) => {
+                          const num = Number(val) || 0;
+                          return num % 1 === 0 ? num.toString() : num.toFixed(1);
+                        }}
+                        style={{ fill: '#1e293b', fontSize: 10, fontWeight: 700 }}
                       />
-                    </PieChart>
-                  )}
+                    </Bar>
+                  </BarChart>
                 </ResponsiveContainer>
               ) : (
                 <div className="h-full flex flex-col items-center justify-center text-xs text-slate-400">
@@ -762,4 +641,4 @@ export const ExecutiveSummaryView: React.FC<ExecutiveSummaryViewProps> = ({
       </div>
     </div>
   );
-};
+});

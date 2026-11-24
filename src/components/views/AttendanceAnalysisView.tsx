@@ -48,7 +48,7 @@ const FALLBACK_FILTERS: GlobalFilterState = {
   searchTerm: '',
 };
 
-export const AttendanceAnalysisView: React.FC<AttendanceAnalysisViewProps> = ({
+export const AttendanceAnalysisView: React.FC<AttendanceAnalysisViewProps> = React.memo(({
   kpis,
   allAttendance,
   allOvertime = [],
@@ -647,4 +647,4 @@ export const AttendanceAnalysisView: React.FC<AttendanceAnalysisViewProps> = ({
       )}
     </div>
   );
-};
+});

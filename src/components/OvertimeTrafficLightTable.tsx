@@ -920,7 +920,7 @@ export const OvertimeTrafficLightTable: React.FC<OvertimeTrafficLightTableProps>
               onChange={(e) => table.setPageSize(Number(e.target.value))}
               className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-medium text-slate-700 focus:outline-none focus:border-blue-500 shadow-xs"
             >
-              {[10, 25, 50, 100].map((size) => (
+              {[10, 25, 50].map((size) => (
                 <option key={size} value={size}>
                   {size} filas
                 </option>

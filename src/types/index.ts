@@ -46,6 +46,7 @@ export interface OvertimeRecord {
   dateOnly: string;
   importBatchId?: string;
   sourceFile?: string;
+  hours?: number; // Compatibilidad con vistas agregadas
   horasNormales?: number;
   horasProlongacion?: number;
   horasTotales?: number;
@@ -54,6 +55,12 @@ export interface OvertimeRecord {
   tipoColaborador?: 'SINDICALIZADO' | 'NO SIND.';
   turno?: string;
   updatedAt?: string;
+  // Campos pre-normalizados para filtrado instantáneo en O(1)
+  weekKey?: string; // YYYY-Wxx
+  monthKey?: string; // YYYY-MM
+  deptKey?: string; // Normalizado sin acentos/espacios
+  leaderKey?: string; // Normalizado
+  searchBlob?: string; // Cadena en minúsculas para búsqueda de texto
 }
 
 export type AttendanceAbsenceStatus =
@@ -91,6 +98,7 @@ export interface AttendanceRecord {
   isoWeek: number;
   importBatchId?: string;
   sourceFile?: string;
+  hours?: number; // Compatibilidad con vistas agregadas
   horasNormales?: number;
   horasProlongacion?: number;
   horasTotales?: number;
@@ -99,6 +107,12 @@ export interface AttendanceRecord {
   tipoColaborador?: 'SINDICALIZADO' | 'NO SIND.';
   turno?: string;
   updatedAt?: string;
+  // Campos pre-normalizados para filtrado instantáneo en O(1)
+  weekKey?: string; // YYYY-Wxx
+  monthKey?: string; // YYYY-MM
+  deptKey?: string; // Normalizado sin acentos/espacios
+  leaderKey?: string; // Normalizado
+  searchBlob?: string; // Cadena en minúsculas para búsqueda de texto
 }
 
 export interface DepartmentLeader {
@@ -110,6 +124,19 @@ export interface DepartmentLeader {
   leaderEmployeeId?: string;
   validFrom: string;
   employeeCount?: number;
+}
+
+export interface PrecalculatedCatalogs {
+  departmentToLeader: Record<string, string>;
+  leaderToDepartments: Record<string, string[]>;
+  leadersList: string[];
+  departmentsList: string[];
+  availableWeeks: string[];
+  availableMonths: string[];
+  minDate: string;
+  maxDate: string;
+  recordsCount: number;
+  calculatedAt: string;
 }
 
 export interface ReasonCatalogItem {
@@ -281,6 +308,12 @@ export interface AnnualOvertimeRecord {
   activo?: number; // Columna B (1 = Activo)
   sourceFile?: string;
   importBatchId?: string;
+  // Campos pre-normalizados para filtrado instantáneo en O(1)
+  weekKey?: string;
+  monthKey?: string;
+  deptKey?: string;
+  leaderKey?: string;
+  searchBlob?: string;
 }
 
 export type ConcentradoAnualRecord = AnnualOvertimeRecord;
@@ -348,6 +381,12 @@ export interface AbsenceRecord {
   tipo?: 'SINDICALIZADO' | 'NO SIND.' | string;
   tipoColaborador?: 'SINDICALIZADO' | 'NO SIND.';
   company?: string;
+  // Campos pre-normalizados para filtrado instantáneo en O(1)
+  weekKey?: string;
+  monthKey?: string;
+  deptKey?: string;
+  leaderKey?: string;
+  searchBlob?: string;
 }
 
 

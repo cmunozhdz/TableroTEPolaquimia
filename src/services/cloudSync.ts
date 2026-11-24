@@ -36,6 +36,7 @@ import {
   MATRIZ_FILE_NAME,
   MATRIZ_BATCH_SOURCE,
 } from './storage';
+import { sendWorkerTask } from '../workers/workerClient';
 
 export {
   CLOUD_BATCH_ID,
@@ -1467,7 +1468,7 @@ export async function syncRemoteOvertime(
 
 /**
  * Downloads the Google Sheets CSV once and synchronizes both Concentrado Anual records
- * and OvertimeRecord summaries in IndexedDB.
+ * and OvertimeRecord summaries in IndexedDB using the Web Worker for background parsing.
  */
 export async function syncRemoteAll(
   url?: string,
@@ -1475,8 +1476,10 @@ export async function syncRemoteAll(
 ): Promise<FullCloudSyncResult> {
   const { csvText, targetUrl } = await fetchRemoteCSVText(url);
 
-  const annualRecords = parseCSVToAnnualOvertimeRecords(csvText);
-  const records = parseCSVToOvertimeRecords(csvText, 'GoogleSheets_BioTime_TE.csv', reasonsCatalog);
+  const { annualRecords, overtimeRecords: records } = await sendWorkerTask<{
+    annualRecords: AnnualOvertimeRecord[];
+    overtimeRecords: OvertimeRecord[];
+  }>('PARSE_BASE_TE_CSV', { csvText, reasonsCatalog });
 
   if (annualRecords.length === 0 && records.length === 0) {
     throw new Error(
@@ -1515,12 +1518,14 @@ export async function syncRemoteAll(
 }
 
 /**
- * Downloads and persists the Concentrado de Ausencias (AUSENTISMO) from Google Sheets
+ * Downloads and persists the Concentrado de Ausencias (AUSENTISMO) from Google Sheets using Web Worker
  */
 export async function syncRemoteAbsences(url?: string): Promise<AbsenceSyncResult> {
   const targetUrl = getEffectiveAbsenceCloudSyncUrl(url);
   const { csvText } = await fetchRemoteCSVText(targetUrl);
-  const absenceRecords = parseCSVToAbsenceRecords(csvText);
+  const { absences: absenceRecords } = await sendWorkerTask<{
+    absences: AbsenceRecord[];
+  }>('PARSE_ABSENCES_CSV', { csvText });
 
   if (absenceRecords.length === 0) {
     throw new Error(
@@ -1602,11 +1607,11 @@ export interface MatrizSyncResult {
 }
 
 /**
- * Descarga el archivo Excel binario de la Matriz Semanal desde Google Sheets y retorna el libro SheetJS con cellStyles: true
+ * Descarga el archivo Excel binario de la Matriz Semanal desde Google Sheets y retorna el buffer y URL
  */
-export async function fetchRemoteMatrizWorkbook(
+export async function fetchRemoteMatrizArrayBuffer(
   url?: string
-): Promise<{ workbook: XLSX.WorkBook; targetUrl: string }> {
+): Promise<{ arrayBuffer: ArrayBuffer; targetUrl: string }> {
   const targetUrl = getEffectiveMatrizCloudSyncUrl(url);
   if (!targetUrl || (!targetUrl.startsWith('https://') && !targetUrl.startsWith('http://'))) {
     throw new Error('No se ha configurado ninguna URL remota válida (HTTP/HTTPS) para la Matriz Semanal.');
@@ -1618,6 +1623,16 @@ export async function fetchRemoteMatrizWorkbook(
     );
   }
   const arrayBuffer = await response.arrayBuffer();
+  return { arrayBuffer, targetUrl };
+}
+
+/**
+ * Descarga el archivo Excel binario de la Matriz Semanal desde Google Sheets y retorna el libro SheetJS con cellStyles: true
+ */
+export async function fetchRemoteMatrizWorkbook(
+  url?: string
+): Promise<{ workbook: XLSX.WorkBook; targetUrl: string }> {
+  const { arrayBuffer, targetUrl } = await fetchRemoteMatrizArrayBuffer(url);
   const workbook = XLSX.read(arrayBuffer, { type: 'array', cellStyles: true });
   return { workbook, targetUrl };
 }
@@ -1625,18 +1640,23 @@ export async function fetchRemoteMatrizWorkbook(
 /**
  * Sincronización completa de la Matriz Semanal de Tiempo Extra y Prolongación de Jornada:
  * 1. Descarga el libro Excel binario desde Google Sheets con estilos habilitados.
- * 2. Procesa todas las pestañas con desglose celda por celda de Horas Normales y Prolongación.
+ * 2. Procesa todas las pestañas con Web Worker fuera del hilo principal.
  * 3. Guarda el lote bajo el identificador fijo CLOUD_BATCH_ID = 'BATCH_CLOUD_MATRIZ_TE' sin duplicar historial.
  * 4. Actualiza la fecha/hora de última sincronización.
  */
 export async function syncRemoteMatriz(url?: string): Promise<MatrizSyncResult> {
-  const { workbook, targetUrl } = await fetchRemoteMatrizWorkbook(url);
+  const { arrayBuffer, targetUrl } = await fetchRemoteMatrizArrayBuffer(url);
   const baseTeRecords = await AppStorage.getAnnualOvertimeRecords().catch(() => []);
-  const { records, overtimeRecords, stats } = parseWeeklyMatrixWorkbook(
-    workbook,
-    "Google Sheets (Nube) + 'Registro_Prolongacion.xlsx'",
-    baseTeRecords
-  );
+
+  const { records, overtimeRecords, stats } = await sendWorkerTask<{
+    records: WeeklyMatrixRecord[];
+    overtimeRecords: OvertimeRecord[];
+    stats: any;
+  }>('PARSE_WEEKLY_MATRIX', {
+    arrayBuffer,
+    sourceName: "Google Sheets (Nube) + 'Registro_Prolongacion.xlsx'",
+    baseTeRecords,
+  });
 
   if (records.length === 0) {
     throw new Error(

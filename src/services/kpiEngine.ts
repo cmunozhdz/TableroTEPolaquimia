@@ -262,18 +262,19 @@ export function extractBaseTeLeaderCatalog(
  * verificando si el departamento del registro está bajo la responsabilidad de ese líder en Base TE.
  */
 export function isRecordInLeaderScope(
-  rec: { department?: string; leader?: string },
+  rec: { department?: string; leader?: string; leaderKey?: string; deptKey?: string },
   selectedLeaders: string[],
   leaderToDeptMap?: Map<string, Set<string>>
 ): boolean {
   if (!selectedLeaders || selectedLeaders.length === 0 || selectedLeaders.includes('ALL')) {
     return true;
   }
-  const recDeptNorm = rec.department ? normalizeDeptKey(rec.department) : '';
+  const recLeaderNorm = rec.leaderKey || (rec.leader ? rec.leader.trim().toLowerCase() : '');
+  const recDeptNorm = rec.deptKey || (rec.department ? normalizeDeptKey(rec.department) : '');
 
   for (const leader of selectedLeaders) {
     if (leader === 'ALL') return true;
-    if (rec.leader && rec.leader.trim().toLowerCase() === leader.trim().toLowerCase()) {
+    if (recLeaderNorm && recLeaderNorm === leader.trim().toLowerCase()) {
       return true;
     }
     if (leaderToDeptMap && rec.department) {
@@ -301,7 +302,30 @@ export function applyFilters(
   filters: GlobalFilterState,
   leaderToDeptMap?: Map<string, Set<string>>
 ): { filteredOvertime: OvertimeRecord[]; filteredAttendance: AttendanceRecord[] } {
-  // 1. Company Filter for Overtime: All companies eligible (MLBM, Polaquimia, Polatecnia, Barteleu, Becarios, Externos, etc.)
+  // Pre-computar conjuntos normalizados de filtros para chequeos O(1)
+  const filterDeptKeys =
+    filters.departments.length > 0 && !filters.departments.includes('ALL')
+      ? new Set(filters.departments.map((d) => normalizeDeptKey(d)))
+      : null;
+
+  const selectedWeeks =
+    filters.weeks && filters.weeks.length > 0
+      ? filters.weeks
+      : filters.isoWeek && filters.isoWeek !== 'ALL'
+      ? [filters.isoWeek]
+      : [];
+  const filterWeeksSet = selectedWeeks.length > 0 && !selectedWeeks.includes('ALL') ? new Set(selectedWeeks) : null;
+
+  const selectedMonths =
+    filters.months && filters.months.length > 0
+      ? filters.months
+      : filters.month && filters.month !== 'ALL'
+      ? [filters.month]
+      : [];
+  const filterMonthsSet = selectedMonths.length > 0 && !selectedMonths.includes('ALL') ? selectedMonths : null;
+  const searchLower = filters.searchTerm ? filters.searchTerm.trim().toLowerCase() : '';
+
+  // 1. Company Filter for Overtime
   const passesOvertimeCompany = (comp: string) => {
     const norm = (comp || '').toLowerCase();
     if (filters.companyPreset === 'POLAQUIMIA_ONLY') {
@@ -313,7 +337,7 @@ export function applyFilters(
     if (filters.companies.length > 0 && !filters.companies.includes('ALL')) {
       return filters.companies.some((c) => norm.includes(c.toLowerCase()));
     }
-    return true; // "Todas las empresas": incluye todas las empresas (Polaquimia, MLBM, Barteleu, Polatecnia, Externos, Becarios, etc.)
+    return true;
   };
 
   // 2. Company Filter for Attendance:
@@ -328,10 +352,10 @@ export function applyFilters(
     if (filters.companies.length > 0 && !filters.companies.includes('ALL')) {
       return filters.companies.some((c) => norm.includes(c.toLowerCase()));
     }
-    return true; // "Todas las empresas": incluye Polaquimia, MLBM, Barteleu, Polatecnia, Externos, Becarios
+    return true;
   };
 
-  // 2. Index attendance syndication status by employeeId for cross-resolution
+  // Index attendance syndication status by employeeId for cross-resolution
   const attendanceSyndicatedMap = new Map<string, boolean>();
   for (const att of attendanceList) {
     if (att.employeeId && att.isSyndicated !== undefined) {
@@ -351,14 +375,15 @@ export function applyFilters(
   const filteredOvertime = overtimeList.filter((rec) => {
     if (!passesOvertimeCompany(rec.company)) return false;
 
-    if (filters.departments.length > 0 && !filters.departments.includes('ALL')) {
-      const recDeptNorm = normalizeDeptKey(rec.department);
-      const matchesDept = filters.departments.some(
-        (filterDept) =>
-          filterDept === rec.department ||
-          (recDeptNorm && normalizeDeptKey(filterDept) === recDeptNorm)
-      );
-      if (!matchesDept) return false;
+    // Filtro de Departamento pre-normalizado
+    if (filterDeptKeys) {
+      const recDeptNorm = rec.deptKey || normalizeDeptKey(rec.department);
+      if (!filterDeptKeys.has(recDeptNorm)) {
+        const matchesDept = filters.departments.some(
+          (filterDept) => filterDept === rec.department || normalizeDeptKey(filterDept) === recDeptNorm
+        );
+        if (!matchesDept) return false;
+      }
     }
 
     if (filters.leaders.length > 0 && !filters.leaders.includes('ALL')) {
@@ -372,31 +397,19 @@ export function applyFilters(
     if (filters.collaboratorType === 'SINDICALIZADO' && !isOvertimeSyndicated(rec)) return false;
     if (filters.collaboratorType === 'NO_SINDICALIZADO' && isOvertimeSyndicated(rec)) return false;
 
-    // Filtro de Semana (Multiselección)
-    const selectedWeeks =
-      filters.weeks && filters.weeks.length > 0
-        ? filters.weeks
-        : filters.isoWeek && filters.isoWeek !== 'ALL'
-        ? [filters.isoWeek]
-        : [];
-    if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-      const recWeekKey = `${rec.isoYear}-W${String(rec.isoWeek).padStart(2, '0')}`;
-      const matchesWeek = selectedWeeks.some(
-        (w) => w === recWeekKey || (rec.isoWeek && w.endsWith(String(rec.isoWeek).padStart(2, '0')))
-      );
+    // Filtro de Semana O(1)
+    if (filterWeeksSet) {
+      const recWeekKey = rec.weekKey || `${rec.isoYear}-W${String(rec.isoWeek).padStart(2, '0')}`;
+      const matchesWeek = filterWeeksSet.has(recWeekKey) || (rec.isoWeek ? Array.from(filterWeeksSet).some((w) => w.endsWith(String(rec.isoWeek).padStart(2, '0'))) : false);
       if (!matchesWeek) return false;
     }
 
-    // Filtro de Mes (Multiselección)
-    const selectedMonths =
-      filters.months && filters.months.length > 0
-        ? filters.months
-        : filters.month && filters.month !== 'ALL'
-        ? [filters.month]
-        : [];
-    if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-      const matchesMonth = selectedMonths.some((m) => {
+    // Filtro de Mes
+    if (filterMonthsSet) {
+      const recMonthKey = rec.monthKey || (rec.dateOnly ? rec.dateOnly.slice(0, 7) : '');
+      const matchesMonth = filterMonthsSet.some((m) => {
         if (m === 'ALL') return true;
+        if (recMonthKey && recMonthKey === m) return true;
         if (rec.dateOnly && rec.dateOnly.startsWith(m)) return true;
         const mNorm = m.toUpperCase().trim();
         const mNum =
@@ -414,31 +427,34 @@ export function applyFilters(
     if (filters.startDate && rec.dateOnly < filters.startDate) return false;
     if (filters.endDate && rec.dateOnly > filters.endDate) return false;
 
-    if (filters.searchTerm) {
-      const term = filters.searchTerm.toLowerCase();
-      const match =
-        rec.employeeName.toLowerCase().includes(term) ||
-        rec.employeeId.toLowerCase().includes(term) ||
-        rec.reason.toLowerCase().includes(term) ||
-        rec.department.toLowerCase().includes(term);
-      if (!match) return false;
+    if (searchLower) {
+      if (rec.searchBlob) {
+        if (!rec.searchBlob.includes(searchLower)) return false;
+      } else {
+        const match =
+          rec.employeeName.toLowerCase().includes(searchLower) ||
+          rec.employeeId.toLowerCase().includes(searchLower) ||
+          rec.reason.toLowerCase().includes(searchLower) ||
+          rec.department.toLowerCase().includes(searchLower);
+        if (!match) return false;
+      }
     }
 
     return true;
   });
 
-  // 3. Filter Attendance (strictly Polaquimia, MLBM, Barteleu)
+  // 4. Filter Attendance
   const filteredAttendance = attendanceList.filter((rec) => {
     if (!passesAttendanceCompany(rec.company)) return false;
 
-    if (filters.departments.length > 0 && !filters.departments.includes('ALL')) {
-      const recDeptNorm = normalizeDeptKey(rec.department);
-      const matchesDept = filters.departments.some(
-        (filterDept) =>
-          filterDept === rec.department ||
-          (recDeptNorm && normalizeDeptKey(filterDept) === recDeptNorm)
-      );
-      if (!matchesDept) return false;
+    if (filterDeptKeys) {
+      const recDeptNorm = rec.deptKey || normalizeDeptKey(rec.department);
+      if (!filterDeptKeys.has(recDeptNorm)) {
+        const matchesDept = filters.departments.some(
+          (filterDept) => filterDept === rec.department || normalizeDeptKey(filterDept) === recDeptNorm
+        );
+        if (!matchesDept) return false;
+      }
     }
 
     if (filters.leaders.length > 0 && !filters.leaders.includes('ALL')) {
@@ -448,29 +464,18 @@ export function applyFilters(
     if (filters.collaboratorType === 'SINDICALIZADO' && !rec.isSyndicated) return false;
     if (filters.collaboratorType === 'NO_SINDICALIZADO' && rec.isSyndicated) return false;
 
-    // Filtro de Semana (Multiselección)
-    const selectedWeeks =
-      filters.weeks && filters.weeks.length > 0
-        ? filters.weeks
-        : filters.isoWeek && filters.isoWeek !== 'ALL'
-        ? [filters.isoWeek]
-        : [];
-    if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-      const recWeekKey = `${rec.isoYear}-W${String(rec.isoWeek).padStart(2, '0')}`;
-      const matchesWeek = selectedWeeks.some((w) => w === recWeekKey);
-      if (!matchesWeek) return false;
+    // Filtro de Semana O(1)
+    if (filterWeeksSet) {
+      const recWeekKey = rec.weekKey || `${rec.isoYear}-W${String(rec.isoWeek).padStart(2, '0')}`;
+      if (!filterWeeksSet.has(recWeekKey)) return false;
     }
 
-    // Filtro de Mes (Multiselección)
-    const selectedMonths =
-      filters.months && filters.months.length > 0
-        ? filters.months
-        : filters.month && filters.month !== 'ALL'
-        ? [filters.month]
-        : [];
-    if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-      const matchesMonth = selectedMonths.some((m) => {
+    // Filtro de Mes
+    if (filterMonthsSet) {
+      const recMonthKey = rec.monthKey || (rec.date ? rec.date.slice(0, 7) : '');
+      const matchesMonth = filterMonthsSet.some((m) => {
         if (m === 'ALL') return true;
+        if (recMonthKey && recMonthKey === m) return true;
         if (rec.date && rec.date.startsWith(m)) return true;
         const mNorm = m.toUpperCase().trim();
         const mNum =
@@ -488,14 +493,17 @@ export function applyFilters(
     if (filters.startDate && rec.date < filters.startDate) return false;
     if (filters.endDate && rec.date > filters.endDate) return false;
 
-    if (filters.searchTerm) {
-      const term = filters.searchTerm.toLowerCase();
-      const match =
-        rec.employeeName.toLowerCase().includes(term) ||
-        rec.employeeId.toLowerCase().includes(term) ||
-        rec.department.toLowerCase().includes(term) ||
-        rec.nickname.toLowerCase().includes(term);
-      if (!match) return false;
+    if (searchLower) {
+      if (rec.searchBlob) {
+        if (!rec.searchBlob.includes(searchLower)) return false;
+      } else {
+        const match =
+          rec.employeeName.toLowerCase().includes(searchLower) ||
+          rec.employeeId.toLowerCase().includes(searchLower) ||
+          rec.department.toLowerCase().includes(searchLower) ||
+          rec.nickname.toLowerCase().includes(searchLower);
+        if (!match) return false;
+      }
     }
 
     return true;
@@ -1101,6 +1109,8 @@ export function passesPeriodFilterOnly(
     weekNumber?: number;
     week?: string;
     monthNumber?: number;
+    weekKey?: string;
+    monthKey?: string;
   },
   filters: GlobalFilterState
 ): boolean {
@@ -1113,29 +1123,35 @@ export function passesPeriodFilterOnly(
       : [];
 
   if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-    let recIsoKey = '';
-    const wNum = item.isoWeek || item.weekNumber;
-    if (item.isoYear && wNum) {
-      recIsoKey = `${item.isoYear}-W${String(wNum).padStart(2, '0')}`;
-    } else if (item.week) {
-      const match = item.week.match(/\d+/);
-      if (match) {
-        const year = item.isoYear || 2026;
-        recIsoKey = `${year}-W${match[0].padStart(2, '0')}`;
+    if (item.weekKey && selectedWeeks.includes(item.weekKey)) {
+      // Coincidencia directa O(1)
+    } else {
+      let recIsoKey = item.weekKey || '';
+      const wNum = item.isoWeek || item.weekNumber;
+      if (!recIsoKey) {
+        if (item.isoYear && wNum) {
+          recIsoKey = `${item.isoYear}-W${String(wNum).padStart(2, '0')}`;
+        } else if (item.week) {
+          const match = item.week.match(/\d+/);
+          if (match) {
+            const year = item.isoYear || 2026;
+            recIsoKey = `${year}-W${match[0].padStart(2, '0')}`;
+          }
+        }
       }
+      const recShort = item.week ? item.week.toUpperCase() : '';
+
+      const matchesWeek = selectedWeeks.some((sel) => {
+        if (sel === 'ALL') return true;
+        const selNorm = sel.toUpperCase();
+        if (recIsoKey && recIsoKey.toUpperCase() === selNorm) return true;
+        if (recShort && recShort === selNorm) return true;
+        if (wNum && selNorm.endsWith(String(wNum).padStart(2, '0'))) return true;
+        return false;
+      });
+
+      if (!matchesWeek) return false;
     }
-    const recShort = item.week ? item.week.toUpperCase() : '';
-
-    const matchesWeek = selectedWeeks.some((sel) => {
-      if (sel === 'ALL') return true;
-      const selNorm = sel.toUpperCase();
-      if (recIsoKey && recIsoKey.toUpperCase() === selNorm) return true;
-      if (recShort && recShort === selNorm) return true;
-      if (wNum && selNorm.endsWith(String(wNum).padStart(2, '0'))) return true;
-      return false;
-    });
-
-    if (!matchesWeek) return false;
   }
 
   // Filtro de Mes (Multiselección con fallback a month)
@@ -1147,30 +1163,35 @@ export function passesPeriodFilterOnly(
       : [];
 
   if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-    const dStr = item.fecha || item.startDate || item.date || item.dateOnly || '';
-    const endStr = item.endDate || dStr;
-    const mNumStr = item.monthNumber ? String(item.monthNumber).padStart(2, '0') : '';
-    const mYearKey = item.isoYear && item.monthNumber ? `${item.isoYear}-${mNumStr}` : '';
+    if (item.monthKey && selectedMonths.includes(item.monthKey)) {
+      // Coincidencia directa O(1)
+    } else {
+      const dStr = item.fecha || item.startDate || item.date || item.dateOnly || '';
+      const endStr = item.endDate || dStr;
+      const mNumStr = item.monthNumber ? String(item.monthNumber).padStart(2, '0') : '';
+      const mYearKey = item.isoYear && item.monthNumber ? `${item.isoYear}-${mNumStr}` : '';
 
-    const matchesMonth = selectedMonths.some((sel) => {
-      if (sel === 'ALL') return true;
-      const selNorm = sel.toUpperCase().trim();
-      if (dStr && dStr.startsWith(sel)) return true;
-      if (endStr && endStr.startsWith(sel)) return true;
-      if (mYearKey && mYearKey === sel) return true;
+      const matchesMonth = selectedMonths.some((sel) => {
+        if (sel === 'ALL') return true;
+        const selNorm = sel.toUpperCase().trim();
+        if (item.monthKey && item.monthKey === sel) return true;
+        if (dStr && dStr.startsWith(sel)) return true;
+        if (endStr && endStr.startsWith(sel)) return true;
+        if (mYearKey && mYearKey === sel) return true;
 
-      const monthNumFromSel =
-        MONTH_NAMES_TO_NUM[selNorm] ||
-        (selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0'));
+        const monthNumFromSel =
+          MONTH_NAMES_TO_NUM[selNorm] ||
+          (selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0'));
 
-      if (dStr && /^\d{4}-\d{2}/.test(dStr) && dStr.slice(5, 7) === monthNumFromSel) return true;
-      if (endStr && /^\d{4}-\d{2}/.test(endStr) && endStr.slice(5, 7) === monthNumFromSel) return true;
-      if (mNumStr && mNumStr === monthNumFromSel) return true;
+        if (dStr && /^\d{4}-\d{2}/.test(dStr) && dStr.slice(5, 7) === monthNumFromSel) return true;
+        if (endStr && /^\d{4}-\d{2}/.test(endStr) && endStr.slice(5, 7) === monthNumFromSel) return true;
+        if (mNumStr && mNumStr === monthNumFromSel) return true;
 
-      return false;
-    });
+        return false;
+      });
 
-    if (!matchesMonth) return false;
+      if (!matchesMonth) return false;
+    }
   }
 
   return true;
@@ -1204,6 +1225,11 @@ export function passesFullExecutiveFilter(
     reason?: string;
     absenceType?: string;
     'Tipo de ausentismo'?: string;
+    weekKey?: string;
+    monthKey?: string;
+    deptKey?: string;
+    leaderKey?: string;
+    searchBlob?: string;
   },
   filters: GlobalFilterState,
   leaderToDeptMap?: Map<string, Set<string>>
@@ -1214,10 +1240,9 @@ export function passesFullExecutiveFilter(
   // 2. Filtro de Departamento
   const rawDept = item.department || item.Departamento || '';
   if (filters.departments.length > 0 && !filters.departments.includes('ALL')) {
-    const cDept = canonicalizeDepartment(rawDept);
-    const recDeptNorm = normalizeDeptKey(cDept);
+    const recDeptNorm = item.deptKey || normalizeDeptKey(canonicalizeDepartment(rawDept));
     const matchesDept = filters.departments.some(
-      (d) => d === cDept || (recDeptNorm && normalizeDeptKey(d) === recDeptNorm)
+      (d) => d === rawDept || (recDeptNorm && normalizeDeptKey(d) === recDeptNorm)
     );
     if (!matchesDept) return false;
   }
@@ -1225,7 +1250,13 @@ export function passesFullExecutiveFilter(
   // 3. Filtro de Líder de Área (usando ámbito relacional de Base TE)
   if (filters.leaders.length > 0 && !filters.leaders.includes('ALL')) {
     const leaderVal = item.leader || item.liderArea || item['Líder de área'];
-    if (!isRecordInLeaderScope({ department: rawDept, leader: leaderVal }, filters.leaders, leaderToDeptMap)) {
+    if (
+      !isRecordInLeaderScope(
+        { department: rawDept, leader: leaderVal, leaderKey: item.leaderKey, deptKey: item.deptKey },
+        filters.leaders,
+        leaderToDeptMap
+      )
+    ) {
       return false;
     }
   }
@@ -1233,13 +1264,17 @@ export function passesFullExecutiveFilter(
   // 4. Búsqueda rápida
   if (filters.searchTerm && filters.searchTerm.trim()) {
     const term = filters.searchTerm.toLowerCase();
-    const name = String(item.employeeName || item.Nombre || item.colaborador || '').toLowerCase();
-    const id = String(item.employeeId || item.ID || '').toLowerCase();
-    const dept = String(rawDept).toLowerCase();
-    const extra = String(item.reason || item.absenceType || item['Tipo de ausentismo'] || '').toLowerCase();
+    if (item.searchBlob) {
+      if (!item.searchBlob.includes(term)) return false;
+    } else {
+      const name = String(item.employeeName || item.Nombre || item.colaborador || '').toLowerCase();
+      const id = String(item.employeeId || item.ID || '').toLowerCase();
+      const dept = String(rawDept).toLowerCase();
+      const extra = String(item.reason || item.absenceType || item['Tipo de ausentismo'] || '').toLowerCase();
 
-    if (!name.includes(term) && !id.includes(term) && !dept.includes(term) && !extra.includes(term)) {
-      return false;
+      if (!name.includes(term) && !id.includes(term) && !dept.includes(term) && !extra.includes(term)) {
+        return false;
+      }
     }
   }
 

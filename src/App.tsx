@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, Suspense } from 'react';
+import React, { useState, useEffect, useMemo, useTransition, useDeferredValue, Suspense } from 'react';
 import {
   AbsenceRecord,
   AnnualOvertimeRecord,
@@ -19,6 +19,7 @@ import {
   updateRecordsWithLatestLeaders,
 } from './services/overtimeParser';
 import { syncRemoteAbsences, syncRemoteAll, syncRemoteMatriz } from './services/cloudSync';
+import { sendWorkerTask, buildPrecalculatedCatalogs } from './workers/workerClient';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
 import { GlobalFilters } from './components/GlobalFilters';
@@ -94,93 +95,6 @@ class ViewErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundar
   }
 }
 
-function buildPrecalculatedCatalogs(
-  ot: import('./types').OvertimeRecord[],
-  att: import('./types').AttendanceRecord[],
-  annualOt: AnnualOvertimeRecord[],
-  matriz: WeeklyMatrixRecord[],
-  absences: AbsenceRecord[],
-  activeLeadersCatalog?: DepartmentLeader[],
-  deletedDepts?: string[]
-): PrecalculatedCatalogs {
-  const baseSource = annualOt.length > 0 ? annualOt : ot;
-  const rawCatalog = extractBaseTeLeaderCatalog(baseSource, activeLeadersCatalog, deletedDepts);
-
-  const leaderToDepartments: Record<string, string[]> = {};
-  rawCatalog.leaderToDepartments.forEach((depts, leader) => {
-    leaderToDepartments[leader] = Array.from(depts);
-  });
-
-  const departmentToLeader: Record<string, string> = {};
-  rawCatalog.departmentToLeaders.forEach((leaders, dept) => {
-    const first = Array.from(leaders)[0];
-    if (first) departmentToLeader[dept] = first;
-  });
-
-  const weeksSet = new Set<string>();
-  ot.forEach((r) => weeksSet.add(`${r.isoYear}-W${String(r.isoWeek).padStart(2, '0')}`));
-  att.forEach((r) => weeksSet.add(`${r.isoYear}-W${String(r.isoWeek).padStart(2, '0')}`));
-  annualOt.forEach((r) => {
-    if (r.isoYear && r.weekNumber) weeksSet.add(`${r.isoYear}-W${String(r.weekNumber).padStart(2, '0')}`);
-  });
-  matriz.forEach((r) => {
-    if (r.isoYear && r.weekNumber) weeksSet.add(`${r.isoYear}-W${String(r.weekNumber).padStart(2, '0')}`);
-  });
-  absences.forEach((r) => {
-    if (r.isoYear && r.weekNumber) weeksSet.add(`${r.isoYear}-W${String(r.weekNumber).padStart(2, '0')}`);
-  });
-  const availableWeeks = Array.from(weeksSet).sort().reverse();
-
-  const monthsSet = new Set<string>();
-  ot.forEach((r) => r.dateOnly && monthsSet.add(r.dateOnly.slice(0, 7)));
-  att.forEach((r) => r.date && monthsSet.add(r.date.slice(0, 7)));
-  annualOt.forEach((r) => {
-    if (r.fecha && /^\d{4}-\d{2}/.test(r.fecha)) {
-      monthsSet.add(r.fecha.slice(0, 7));
-    } else if (r.isoYear && r.monthNumber) {
-      monthsSet.add(`${r.isoYear}-${String(r.monthNumber).padStart(2, '0')}`);
-    }
-  });
-  matriz.forEach((r) => {
-    if (r.isoYear && r.monthNumber) {
-      monthsSet.add(`${r.isoYear}-${String(r.monthNumber).padStart(2, '0')}`);
-    }
-  });
-  absences.forEach((r) => {
-    if (r.startDate && /^\d{4}-\d{2}/.test(r.startDate)) {
-      monthsSet.add(r.startDate.slice(0, 7));
-    }
-  });
-  const availableMonths = Array.from(monthsSet).sort().reverse();
-
-  let minDate = '';
-  let maxDate = '';
-  const dateCandidates: string[] = [];
-  if (ot.length > 0) {
-    ot.forEach((r) => r.dateOnly && dateCandidates.push(r.dateOnly));
-  }
-  if (dateCandidates.length > 0) {
-    dateCandidates.sort();
-    minDate = dateCandidates[0];
-    maxDate = dateCandidates[dateCandidates.length - 1];
-  }
-
-  const recordsCount = ot.length + att.length + annualOt.length + matriz.length + absences.length;
-
-  return {
-    departmentToLeader,
-    leaderToDepartments,
-    leadersList: rawCatalog.leadersList,
-    departmentsList: rawCatalog.departmentsList,
-    availableWeeks,
-    availableMonths,
-    minDate,
-    maxDate,
-    recordsCount,
-    calculatedAt: new Date().toISOString(),
-  };
-}
-
 const DEFAULT_FILTERS: GlobalFilterState = {
   companies: [],
   companyPreset: 'ALL',
@@ -221,8 +135,10 @@ export default function App() {
   const [lastSyncTimestamp, setLastSyncTimestamp] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // Global Filters State
+  // Global Filters State con transiciones fluidas no bloqueantes
   const [filters, setFilters] = useState<GlobalFilterState>(DEFAULT_FILTERS);
+  const [isPendingFilterTransition, startFilterTransition] = useTransition();
+  const deferredFilters = useDeferredValue(filters);
 
   // Sync state helper: Carga inmediata desde IndexedDB sin red
   const reloadData = async () => {
@@ -502,10 +418,10 @@ export default function App() {
     return Array.from(set).sort().reverse();
   }, [cachedCatalogs, overtimeRecords, attendanceRecords, annualOvertimeRecords, weeklyMatrixRecords, absenceRecords]);
 
-  // Compute KPIs with live filters, thresholds & leader-department relational scope
+  // Compute KPIs with deferred filters, thresholds & leader-department relational scope
   const kpis = useMemo(() => {
-    return computeKPIs(overtimeRecords, attendanceRecords, filters, thresholds, baseTeCatalog.leaderToDepartments);
-  }, [overtimeRecords, attendanceRecords, filters, thresholds, baseTeCatalog.leaderToDepartments]);
+    return computeKPIs(overtimeRecords, attendanceRecords, deferredFilters, thresholds, baseTeCatalog.leaderToDepartments);
+  }, [overtimeRecords, attendanceRecords, deferredFilters, thresholds, baseTeCatalog.leaderToDepartments]);
 
   // Número de filtros activos para badge en botón de móvil
   const activeFiltersCount = useMemo(() => {
@@ -537,11 +453,15 @@ export default function App() {
   }, [filtersCollapsed, sidebarCollapsed]);
 
   const handleFilterChange = (updated: Partial<GlobalFilterState>) => {
-    setFilters((prev) => ({ ...prev, ...updated }));
+    startFilterTransition(() => {
+      setFilters((prev) => ({ ...prev, ...updated }));
+    });
   };
 
   const handleResetFilters = () => {
-    setFilters(DEFAULT_FILTERS);
+    startFilterTransition(() => {
+      setFilters(DEFAULT_FILTERS);
+    });
   };
 
   const handleResetSeedData = async () => {

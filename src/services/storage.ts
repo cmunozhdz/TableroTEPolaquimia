@@ -35,6 +35,8 @@ import {
   PrecalculatedCatalogs,
   FAKE_LEADER_NAMES,
   FAKE_DEPARTMENTS,
+  CACHE_SCHEMA_VERSION,
+  STORAGE_KEY_CACHE_SCHEMA,
 } from './db';
 import { BackupPayload } from '../schemas';
 import { canonicalizeDepartment, normalizeDeptKey } from './overtimeParser';
@@ -52,6 +54,8 @@ export {
   DEFAULT_THRESHOLDS,
   INITIAL_LEADERS,
   OFFICIAL_REASONS_CATALOG,
+  CACHE_SCHEMA_VERSION,
+  STORAGE_KEY_CACHE_SCHEMA,
   type PrecalculatedCatalogs,
 };
 
