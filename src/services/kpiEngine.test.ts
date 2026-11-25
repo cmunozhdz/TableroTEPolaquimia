@@ -9,9 +9,11 @@ import {
   computeKPIs,
   evaluateTrafficLight,
   extractBaseTeLeaderCatalog,
+  extractWeekNumber,
   isRecordInLeaderScope,
   isUnjustifiedAbsence,
   passesPeriodFilterOnly,
+  toCanonicalMonth,
   TRAFFIC_LIGHT_LABELS,
 } from './kpiEngine';
 import {
@@ -1008,6 +1010,55 @@ describe('kpiEngine Company Presets & Filtering', () => {
       expect(passesPeriodFilterOnly(itemOctubre, filters)).toBe(false);
     });
 
+    it('toCanonicalMonth normaliza variantes con mayúsculas, formato fecha, acentos y códigos numéricos', () => {
+      expect(toCanonicalMonth('NOVIEMBRE')).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth('Noviembre')).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth('noviembre')).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth('2026-11')).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth('11')).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth(11)).toBe('NOVIEMBRE');
+      expect(toCanonicalMonth('OCTUBRE')).toBe('OCTUBRE');
+      expect(toCanonicalMonth('Octubre')).toBe('OCTUBRE');
+      expect(toCanonicalMonth('2026-10')).toBe('OCTUBRE');
+      expect(toCanonicalMonth('2026-03')).toBe('MARZO');
+    });
+
+    it('applyFilters filtra correctamente cuando se selecciona un mes en mayúsculas como NOVIEMBRE o multiselección', () => {
+      const recordsToFilter: OvertimeRecord[] = [
+        {
+          ...mockOvertime[0],
+          id: 'ot_nov',
+          employeeId: 'EMP_NOV',
+          dateOnly: '2026-11-15',
+          isoYear: 2026,
+          isoWeek: 46,
+        },
+        {
+          ...mockOvertime[0],
+          id: 'ot_oct',
+          employeeId: 'EMP_OCT',
+          dateOnly: '2026-10-15',
+          isoYear: 2026,
+          isoWeek: 42,
+        },
+      ];
+
+      const filterNov: GlobalFilterState = {
+        ...defaultFilters,
+        months: ['NOVIEMBRE'],
+      };
+      const resNov = applyFilters(recordsToFilter, [], filterNov);
+      expect(resNov.filteredOvertime).toHaveLength(1);
+      expect(resNov.filteredOvertime[0].employeeId).toBe('EMP_NOV');
+
+      const filterMulti: GlobalFilterState = {
+        ...defaultFilters,
+        months: ['OCTUBRE', 'NOVIEMBRE'],
+      };
+      const resMulti = applyFilters(recordsToFilter, [], filterMulti);
+      expect(resMulti.filteredOvertime).toHaveLength(2);
+    });
+
     it('soporta multiselección de departamentos y líderes simultáneamente', () => {
       const filters: GlobalFilterState = {
         ...defaultFilters,
@@ -1017,6 +1068,157 @@ describe('kpiEngine Company Presets & Filtering', () => {
 
       expect(filters.departments).toHaveLength(2);
       expect(filters.leaders).toHaveLength(2);
+    });
+
+    it('extractWeekNumber extrae el entero exacto de cualquier formato', () => {
+      expect(extractWeekNumber('Semana 46: 9 al 15 de noviembre de 2026')).toBe(46);
+      expect(extractWeekNumber('S46')).toBe(46);
+      expect(extractWeekNumber('s05')).toBe(5);
+      expect(extractWeekNumber('2026-W46')).toBe(46);
+      expect(extractWeekNumber('W46')).toBe(46);
+      expect(extractWeekNumber('Semana 4')).toBe(4);
+      expect(extractWeekNumber(46)).toBe(46);
+      expect(extractWeekNumber('46')).toBe(46);
+      expect(extractWeekNumber(undefined)).toBeNull();
+      expect(extractWeekNumber(null)).toBeNull();
+      expect(extractWeekNumber('')).toBeNull();
+    });
+
+    it('filtrar por "Semana 46: 9 al 15..." devuelve exactamente las horas de S46', () => {
+      const recS45: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s45',
+        employeeId: 'EMP_45',
+        isoYear: 2026,
+        isoWeek: 45,
+        approvedHours: 10,
+      };
+      const recS46: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s46',
+        employeeId: 'EMP_46',
+        isoYear: 2026,
+        isoWeek: 46,
+        approvedHours: 15,
+      };
+      const recS47: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s47',
+        employeeId: 'EMP_47',
+        isoYear: 2026,
+        isoWeek: 47,
+        approvedHours: 8,
+      };
+
+      const testRecords = [recS45, recS46, recS47];
+
+      const filters: GlobalFilterState = {
+        ...defaultFilters,
+        weeks: ['Semana 46: 9 al 15 de noviembre de 2026'],
+      };
+
+      const res = applyFilters(testRecords, [], filters);
+      expect(res.filteredOvertime).toHaveLength(1);
+      expect(res.filteredOvertime[0].id).toBe('ot_s46');
+      expect(res.filteredOvertime[0].approvedHours).toBe(15);
+    });
+
+    it('filtrar por "NOVIEMBRE" devuelve exactamente la suma de las semanas 45, 46, 47 y 48', () => {
+      const recS44: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s44',
+        isoYear: 2026,
+        isoWeek: 44, // OCTUBRE
+        approvedHours: 5,
+      };
+      const recS45: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s45',
+        isoYear: 2026,
+        isoWeek: 45, // NOVIEMBRE
+        approvedHours: 10,
+      };
+      const recS46: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s46',
+        isoYear: 2026,
+        isoWeek: 46, // NOVIEMBRE
+        approvedHours: 12,
+      };
+      const recS47: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s47',
+        isoYear: 2026,
+        isoWeek: 47, // NOVIEMBRE
+        approvedHours: 14,
+      };
+      const recS48: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s48',
+        isoYear: 2026,
+        isoWeek: 48, // NOVIEMBRE
+        approvedHours: 16,
+      };
+      const recS49: OvertimeRecord = {
+        ...mockOvertime[0],
+        id: 'ot_s49',
+        isoYear: 2026,
+        isoWeek: 49, // DICIEMBRE
+        approvedHours: 20,
+      };
+
+      const records = [recS44, recS45, recS46, recS47, recS48, recS49];
+
+      // Filtrar por NOVIEMBRE
+      const filterNov: GlobalFilterState = {
+        ...defaultFilters,
+        months: ['NOVIEMBRE'],
+      };
+      const resNov = applyFilters(records, [], filterNov);
+      const totalNovHours = resNov.filteredOvertime.reduce((sum, r) => sum + (r.approvedHours || 0), 0);
+      expect(resNov.filteredOvertime).toHaveLength(4);
+      expect(totalNovHours).toBe(10 + 12 + 14 + 16); // 52
+
+      // Filtrar por semanas 45, 46, 47, 48 juntas
+      const filterWeeks: GlobalFilterState = {
+        ...defaultFilters,
+        weeks: ['2026-W45', '2026-W46', '2026-W47', '2026-W48'],
+      };
+      const resWeeks = applyFilters(records, [], filterWeeks);
+      const totalWeeksHours = resWeeks.filteredOvertime.reduce((sum, r) => sum + (r.approvedHours || 0), 0);
+      expect(resWeeks.filteredOvertime).toHaveLength(4);
+      expect(totalWeeksHours).toBe(52);
+
+      // Exactitud matemática estricta: NOVIEMBRE === W45 + W46 + W47 + W48
+      expect(totalNovHours).toBe(totalWeeksHours);
+    });
+
+    it('seleccionar múltiples semanas o múltiples meses suma exactamente ambos periodos sin duplicar ni perder registros', () => {
+      const records: OvertimeRecord[] = [
+        { ...mockOvertime[0], id: 'ot_w45', isoYear: 2026, isoWeek: 45, approvedHours: 10 },
+        { ...mockOvertime[0], id: 'ot_w46', isoYear: 2026, isoWeek: 46, approvedHours: 20 },
+        { ...mockOvertime[0], id: 'ot_w49', isoYear: 2026, isoWeek: 49, approvedHours: 30 },
+      ];
+
+      // Múltiples semanas
+      const filterMultiWeeks: GlobalFilterState = {
+        ...defaultFilters,
+        weeks: ['2026-W45', 'Semana 49: 30 de noviembre...'],
+      };
+      const resMultiWeeks = applyFilters(records, [], filterMultiWeeks);
+      expect(resMultiWeeks.filteredOvertime).toHaveLength(2);
+      const sumMultiWeeks = resMultiWeeks.filteredOvertime.reduce((acc, r) => acc + (r.approvedHours || 0), 0);
+      expect(sumMultiWeeks).toBe(40);
+
+      // Múltiples meses: NOVIEMBRE y DICIEMBRE
+      const filterMultiMonths: GlobalFilterState = {
+        ...defaultFilters,
+        months: ['Noviembre', '2026-12'],
+      };
+      const resMultiMonths = applyFilters(records, [], filterMultiMonths);
+      expect(resMultiMonths.filteredOvertime).toHaveLength(3);
+      const sumMultiMonths = resMultiMonths.filteredOvertime.reduce((acc, r) => acc + (r.approvedHours || 0), 0);
+      expect(sumMultiMonths).toBe(60);
     });
   });
 });

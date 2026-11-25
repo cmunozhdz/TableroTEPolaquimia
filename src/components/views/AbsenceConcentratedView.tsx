@@ -31,7 +31,8 @@ import {
 } from '../../types';
 import { determineSyndicatedStatus } from '../../services/businessRules';
 import { exportToExcel } from '../../services/excelParser';
-import { isRecordInLeaderScope, normalizeDeptKey } from '../../services/kpiEngine';
+import { isRecordInLeaderScope, normalizeDeptKey, toCanonicalMonth } from '../../services/kpiEngine';
+import { extractWeekNumber, getOperationalMonthByWeek, getOperationalMonthFromDate, isWeekInOperationalMonth } from '../../services/businessRules';
 
 interface AbsenceConcentratedViewProps {
   records: AbsenceRecord[];
@@ -202,20 +203,24 @@ export const AbsenceConcentratedView: React.FC<AbsenceConcentratedViewProps> = (
         }
       }
 
-      // ISO Week filter (Multiselección)
+      // ISO Week filter (Multiselección por número puro de semana)
       const selectedWeeks =
         filters.weeks && filters.weeks.length > 0
           ? filters.weeks
           : filters.isoWeek && filters.isoWeek !== 'ALL'
           ? [filters.isoWeek]
           : [];
+      const recWeekNum = extractWeekNumber(rec.weekNumber || rec.week || (rec as any).weekKey || (rec as any).isoWeek);
       if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-        const recWeekKey = `${rec.isoYear}-W${String(rec.weekNumber).padStart(2, '0')}`;
-        const matchesWeek = selectedWeeks.some((w) => w === recWeekKey);
-        if (!matchesWeek) return false;
+        const selectedWeekNums = new Set(
+          selectedWeeks
+            .map((w) => extractWeekNumber(w))
+            .filter((n): n is number => n !== null)
+        );
+        if (recWeekNum === null || !selectedWeekNums.has(recWeekNum)) return false;
       }
 
-      // Month filter (Multiselección)
+      // Month filter (Multiselección con normalización canónica de Mes Operativo por semana)
       const selectedMonths =
         filters.months && filters.months.length > 0
           ? filters.months
@@ -223,18 +228,20 @@ export const AbsenceConcentratedView: React.FC<AbsenceConcentratedViewProps> = (
           ? [filters.month]
           : [];
       if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-        const matchesMonth = selectedMonths.some((m) => {
-          if (m === 'ALL') return true;
-          const startMatches = rec.startDate && rec.startDate.startsWith(m);
-          const endMatches = rec.endDate && rec.endDate.startsWith(m);
-          if (startMatches || endMatches) return true;
-          const mNorm = m.toUpperCase().trim();
-          const mNum = mNorm.includes('-') ? mNorm.split('-')[1].padStart(2, '0') : mNorm.padStart(2, '0');
-          if (rec.startDate && rec.startDate.slice(5, 7) === mNum) return true;
-          if (rec.endDate && rec.endDate.slice(5, 7) === mNum) return true;
-          return false;
-        });
-        if (!matchesMonth) return false;
+        const selectedCanonical = new Set(
+          selectedMonths
+            .map((m) => toCanonicalMonth(m))
+            .filter((m) => Boolean(m))
+        );
+
+        const opMonth = recWeekNum !== null
+          ? getOperationalMonthByWeek(recWeekNum)
+          : (rec.startDate || rec.endDate)
+          ? getOperationalMonthFromDate(rec.startDate || rec.endDate || '')
+          : '';
+
+        const recCanonical = toCanonicalMonth(opMonth);
+        if (!recCanonical || !selectedCanonical.has(recCanonical)) return false;
       }
 
       // Specific date filter (checks range overlap)

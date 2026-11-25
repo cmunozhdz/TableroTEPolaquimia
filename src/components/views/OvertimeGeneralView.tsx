@@ -16,10 +16,10 @@ import {
   OvertimeRecord,
   WeeklyMatrixRecord,
 } from '../../types';
-import { determineSyndicatedStatus } from '../../services/businessRules';
+import { determineSyndicatedStatus, extractWeekNumber, getOperationalMonthByWeek, getOperationalMonthFromDate, isWeekInOperationalMonth } from '../../services/businessRules';
 import { exportToExcel } from '../../services/excelParser';
 import { getTurnoBadgeClass, enrichMatrixWithLeaders, normalizeDeptKey } from '../../services/overtimeParser';
-import { isRecordInLeaderScope } from '../../services/kpiEngine';
+import { isRecordInLeaderScope, toCanonicalMonth } from '../../services/kpiEngine';
 
 interface OvertimeGeneralViewProps {
   records: AnnualOvertimeRecord[];
@@ -123,15 +123,15 @@ export const OvertimeGeneralView: React.FC<OvertimeGeneralViewProps> = ({
     const uniqueEmployees = new Set<string>();
 
     for (const r of sourceRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
       const hNorm = r.horasNormales !== undefined ? r.horasNormales : (r.hours || 0);
       const hProl = r.horasProlongacion !== undefined ? r.horasProlongacion : 0;
+      const hTot = r.horasTotales !== undefined ? r.horasTotales : hNorm + hProl;
 
       totalHoras += hTot;
       totalNormal += hNorm;
       totalProlongacion += hProl;
 
-      if (r.employeeId && String(r.employeeId).trim() !== '') {
+      if (r.employeeId && String(r.employeeId).trim() !== '' && (hNorm + hProl) > 0) {
         uniqueEmployees.add(String(r.employeeId).trim());
       }
     }
@@ -207,28 +207,24 @@ export const OvertimeGeneralView: React.FC<OvertimeGeneralViewProps> = ({
         }
       }
 
-      // ISO Week filter (soporta multiselección y formato '2026-W04', 'S04', 'W04')
+      // ISO Week filter (soporta multiselección y formato '2026-W04', 'S04', 'W04', etc.)
       const selectedWeeks =
         filters.weeks && filters.weeks.length > 0
           ? filters.weeks
           : filters.isoWeek && filters.isoWeek !== 'ALL'
           ? [filters.isoWeek]
           : [];
+      const recWeekNum = extractWeekNumber(rec.weekNumber || (rec as any).isoWeek || rec.week || (rec as any).weekKey);
       if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-        const recWeekKey = `${rec.isoYear}-W${String(rec.weekNumber).padStart(2, '0')}`;
-        const recShortWeek = rec.week ? rec.week.toUpperCase() : '';
-        const matchesWeek = selectedWeeks.some((sel) => {
-          const filterNorm = sel.toUpperCase();
-          return (
-            recWeekKey === sel ||
-            recShortWeek === filterNorm ||
-            filterNorm.endsWith(String(rec.weekNumber).padStart(2, '0'))
-          );
-        });
-        if (!matchesWeek) return false;
+        const selectedWeekNums = new Set(
+          selectedWeeks
+            .map((w) => extractWeekNumber(w))
+            .filter((n): n is number => n !== null)
+        );
+        if (recWeekNum === null || !selectedWeekNums.has(recWeekNum)) return false;
       }
 
-      // Month filter (soporta multiselección y nombre de mes)
+      // Month filter (soporta multiselección y nombre de mes canónico por semana)
       const selectedMonths =
         filters.months && filters.months.length > 0
           ? filters.months
@@ -236,19 +232,20 @@ export const OvertimeGeneralView: React.FC<OvertimeGeneralViewProps> = ({
           ? [filters.month]
           : [];
       if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-        const recMonthKey =
-          rec.fecha && /^\d{4}-\d{2}/.test(rec.fecha)
-            ? rec.fecha.slice(0, 7)
-            : `${rec.isoYear}-${String(rec.monthNumber).padStart(2, '0')}`;
-        const matchesMonth = selectedMonths.some((sel) => {
-          if (recMonthKey === sel) return true;
-          const selNorm = sel.toUpperCase().trim();
-          const mNum = selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0');
-          if (rec.fecha && rec.fecha.slice(5, 7) === mNum) return true;
-          if (rec.monthNumber && String(rec.monthNumber).padStart(2, '0') === mNum) return true;
-          return false;
-        });
-        if (!matchesMonth) return false;
+        const selectedCanonical = new Set(
+          selectedMonths
+            .map((m) => toCanonicalMonth(m))
+            .filter((m) => Boolean(m))
+        );
+
+        const opMonth = recWeekNum !== null
+          ? getOperationalMonthByWeek(recWeekNum)
+          : (rec.fecha || (rec as any).dateOnly || (rec as any).date)
+          ? getOperationalMonthFromDate(rec.fecha || (rec as any).dateOnly || (rec as any).date || '')
+          : '';
+
+        const recCanonical = toCanonicalMonth(opMonth);
+        if (!recCanonical || !selectedCanonical.has(recCanonical)) return false;
       }
 
       // Specific date and custom date range
@@ -291,15 +288,15 @@ export const OvertimeGeneralView: React.FC<OvertimeGeneralViewProps> = ({
     const uniqueEmployees = new Set<string>();
 
     for (const r of filteredRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
       const hNorm = r.horasNormales !== undefined ? r.horasNormales : (r.hours || 0);
       const hProl = r.horasProlongacion !== undefined ? r.horasProlongacion : 0;
+      const hTot = r.horasTotales !== undefined ? r.horasTotales : hNorm + hProl;
 
       totalHoras += hTot;
       totalNormal += hNorm;
       totalProlongacion += hProl;
 
-      if (r.employeeId && String(r.employeeId).trim() !== '') {
+      if (r.employeeId && String(r.employeeId).trim() !== '' && (hNorm + hProl) > 0) {
         uniqueEmployees.add(String(r.employeeId).trim());
       }
     }

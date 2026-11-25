@@ -137,6 +137,60 @@ export function getOperationalMonthByWeek(weekNumber: number): string {
 }
 
 /**
+ * Extrae el número entero de semana a partir de cualquier formato:
+ * - "Semana 46: 9 al 15 de noviembre..." -> 46
+ * - "S46" -> 46
+ * - "2026-W46" -> 46
+ * - "W46" -> 46
+ * - "Semana 4" -> 4
+ * - 46 -> 46
+ */
+export function extractWeekNumber(val: string | number | undefined | null): number | null {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? Math.floor(val) : null;
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+
+  // Si es un número directo como "46"
+  if (/^\d+$/.test(s)) {
+    const num = parseInt(s, 10);
+    return num > 0 ? num : null;
+  }
+
+  // Patrón "YYYY-Wxx" o "Wxx" (ej. "2026-W46" o "W46")
+  const wPatternMatch = s.match(/(?:^|\b)\d{4}-W(\d{1,2})\b/i) || s.match(/(?:^|\b)W(\d{1,2})\b/i);
+  if (wPatternMatch) {
+    const num = parseInt(wPatternMatch[1], 10);
+    return num > 0 ? num : null;
+  }
+
+  // Patrón "S46" (ej. "S46", "s05")
+  const sPatternMatch = s.match(/(?:^|\b)S(\d{1,2})\b/i);
+  if (sPatternMatch) {
+    const num = parseInt(sPatternMatch[1], 10);
+    return num > 0 ? num : null;
+  }
+
+  // Patrón "Semana 46..." o "Semana 4"
+  const semanaPatternMatch = s.match(/semana\s*(\d{1,2})/i);
+  if (semanaPatternMatch) {
+    const num = parseInt(semanaPatternMatch[1], 10);
+    return num > 0 ? num : null;
+  }
+
+  // Fallback: buscar el primer número de 1 o 2 dígitos
+  const anyDigitsMatch = s.match(/\b(\d{1,2})\b/);
+  if (anyDigitsMatch) {
+    const num = parseInt(anyDigitsMatch[1], 10);
+    return num > 0 && num <= 53 ? num : null;
+  }
+
+  return null;
+}
+
+/**
  * Mapeo de número de semana ISO a número de Mes Operativo (1 a 12).
  */
 export function getOperationalMonthNumberByWeek(weekNumber: number): number {
@@ -211,15 +265,7 @@ export function getOperationalMonthDateRange(
  * Verifica si un número de semana ISO o clave 'YYYY-Wxx' pertenece al mes operativo dado.
  */
 export function isWeekInOperationalMonth(weekNumberOrKey: number | string, targetMonth: string | number): boolean {
-  let wNum = 0;
-  if (typeof weekNumberOrKey === 'number') {
-    wNum = weekNumberOrKey;
-  } else {
-    const match = String(weekNumberOrKey).match(/(\d{1,2})$/);
-    if (match) {
-      wNum = parseInt(match[1], 10);
-    }
-  }
+  const wNum = typeof weekNumberOrKey === 'number' ? weekNumberOrKey : extractWeekNumber(weekNumberOrKey);
   if (!wNum) return false;
 
   const opMonth = getOperationalMonthByWeek(wNum);
@@ -229,7 +275,12 @@ export function isWeekInOperationalMonth(weekNumberOrKey: number | string, targe
   }
   const normTarget = String(targetMonth).toUpperCase().trim();
   if (normTarget === 'ALL') return true;
-  return opMonth === normTarget;
+  if (opMonth === normTarget) return true;
+
+  // Si targetMonth viene como 'YYYY-MM' (ej. '2026-11') o '11':
+  const mNum = normTarget.includes('-') ? normTarget.split('-')[1].padStart(2, '0') : normTarget.padStart(2, '0');
+  const targetConf = OPERATIONAL_CALENDAR.find((c) => String(c.monthNumber).padStart(2, '0') === mNum);
+  return targetConf ? targetConf.monthName === opMonth : false;
 }
 
 /**

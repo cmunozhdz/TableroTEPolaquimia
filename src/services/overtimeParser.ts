@@ -992,47 +992,98 @@ export function aggregateOvertimeData(
 }
 
 /**
+ * Helper para determinar si un objeto de color representa un color visible
+ * descartando explícitamente blanco, transparente o automático.
+ */
+function isColorVisible(colorObj: any): boolean {
+  if (!colorObj || typeof colorObj !== 'object') return false;
+
+  // Si tiene rgb (HEX de 6 u 8 caracteres)
+  if (colorObj.rgb) {
+    const rgb = String(colorObj.rgb).toUpperCase();
+    // Descartar blanco puro y transparente
+    if (
+      rgb === 'FFFFFF' ||
+      rgb === 'FFFFFFFF' ||
+      rgb === '00000000' ||
+      rgb === 'TRANSPARENT' ||
+      rgb === 'AUTO'
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  // Si tiene theme (índice de tema de Excel/Google Sheets)
+  // theme 0 suele ser fondo blanco/background 1 en el esquema estándar de Office
+  if (colorObj.theme !== undefined && colorObj.theme !== null) {
+    const themeNum = Number(colorObj.theme);
+    // theme 0 sin tint o con tint 0 es blanco
+    if (themeNum === 0 && (!colorObj.tint || Number(colorObj.tint) === 0)) {
+      return false;
+    }
+    return true;
+  }
+
+  // Si tiene indexed (índice de paleta clásica de Excel)
+  // indexed 64 = 'auto' / transparente, indexed 9 / 1 = blanco en paletas Excel
+  if (colorObj.indexed !== undefined && colorObj.indexed !== null) {
+    const indexedNum = Number(colorObj.indexed);
+    if (indexedNum === 64 || indexedNum === 65) {
+      return false; // Automático / None
+    }
+    return true;
+  }
+
+  // Si tiene auto explícito
+  if (colorObj.auto) {
+    return false;
+  }
+
+  return false;
+}
+
+/**
  * Detecta si una celda posee un color de relleno activo distinto a blanco o transparente.
- * Inspecciona cell?.s?.fill, cell?.s?.fgColor, cell?.s?.bgColor.
+ * Inspecciona cell?.s?.fill, cell?.s?.fgColor, cell?.s?.bgColor tanto para colores RGB
+ * como indexados o de tema, descartando explícitamente fondos blancos, transparentes o automáticos.
  */
 export function hasCellFillColor(cell: any): boolean {
   if (!cell || !cell.s) return false;
   const s = cell.s;
 
-  // patternType explícito transparente
+  // patternType explícito transparente / ninguno
   if (s.patternType === 'none') return false;
+  if (s.fill?.patternType === 'none' || s.fill?.pattern === 'none') return false;
 
-  // Inspección de fgColor
-  if (s.fgColor) {
-    if (s.fgColor.rgb) {
-      const rgb = String(s.fgColor.rgb).toUpperCase();
-      if (rgb !== 'FFFFFF' && rgb !== 'FFFFFFFF') return true;
-    } else if (s.fgColor.theme !== undefined) {
-      return true;
-    }
-  }
-
-  // Inspección de bgColor
-  if (s.bgColor) {
-    if (s.bgColor.rgb) {
-      const rgb = String(s.bgColor.rgb).toUpperCase();
-      if (rgb !== 'FFFFFF' && rgb !== 'FFFFFFFF') return true;
-    } else if (s.bgColor.theme !== undefined) {
-      return true;
-    }
-  }
-
-  // Inspección de fill genérico
+  // Inspección de fill genérico (SheetJS y ExcelJS style objects)
   if (s.fill) {
-    if (s.fill.pattern && s.fill.pattern !== 'none') return true;
-    if (s.fill.fgColor?.rgb) {
-      const rgb = String(s.fill.fgColor.rgb).toUpperCase();
-      if (rgb !== 'FFFFFF' && rgb !== 'FFFFFFFF') return true;
+    if (s.fill.patternType === 'none' || s.fill.pattern === 'none') {
+      return false;
     }
+    if (isColorVisible(s.fill.fgColor)) return true;
+    if (isColorVisible(s.fill.bgColor)) return true;
+    if (s.fill.pattern && s.fill.pattern !== 'none') return true;
   }
 
-  // Patrón solid activo
-  if (s.patternType === 'solid') return true;
+  // Inspección directa de fgColor
+  if (s.fgColor) {
+    if (isColorVisible(s.fgColor)) return true;
+  }
+
+  // Inspección directa de bgColor
+  if (s.bgColor) {
+    if (isColorVisible(s.bgColor)) return true;
+  }
+
+  // Patrón solid activo cuando no se especificó color o el color es válido
+  if (s.patternType === 'solid' || s.fill?.patternType === 'solid') {
+    // Si tiene fgColor o bgColor explícitamente blanco/transparente, no considerarlo color visible
+    if (s.fgColor && !isColorVisible(s.fgColor)) return false;
+    if (s.bgColor && !isColorVisible(s.bgColor)) return false;
+    if (s.fill?.fgColor && !isColorVisible(s.fill.fgColor)) return false;
+    return true;
+  }
 
   return false;
 }

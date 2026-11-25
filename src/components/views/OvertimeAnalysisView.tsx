@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FilteredKPIs, isRecordInLeaderScope, normalizeDeptKey } from '../../services/kpiEngine';
+import { FilteredKPIs, isRecordInLeaderScope, normalizeDeptKey, toCanonicalMonth } from '../../services/kpiEngine';
 import {
   AnnualOvertimeRecord,
   AttendanceRecord,
@@ -9,7 +9,9 @@ import {
 } from '../../types';
 import {
   determineSyndicatedStatus,
+  extractWeekNumber,
   getOperationalMonthByWeek,
+  getOperationalMonthFromDate,
   getOperationalMonthNumberByWeek,
   isWeekInOperationalMonth,
 } from '../../services/businessRules';
@@ -129,13 +131,15 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
     const uniqueEmployees = new Set<string>();
 
     for (const r of sourceMatrixRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
       const hNorm = r.horasNormales !== undefined ? r.horasNormales : (r.hours || 0);
       const hProl = r.horasProlongacion !== undefined ? r.horasProlongacion : 0;
+      const hTot = r.horasTotales !== undefined ? r.horasTotales : hNorm + hProl;
       totalHoras += hTot;
       totalNormal += hNorm;
       totalProlongacion += hProl;
-      if (r.employeeId) uniqueEmployees.add(String(r.employeeId).trim());
+      if (r.employeeId && (hNorm + hProl) > 0) {
+        uniqueEmployees.add(String(r.employeeId).trim());
+      }
     }
 
     return {
@@ -169,28 +173,24 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
         if (!isRecordInLeaderScope(rec, filters.leaders, leaderToDeptMap)) return false;
       }
 
-      // Semana (Multiselección)
+      // Semana (Multiselección por número puro de semana)
       const selectedWeeks =
         filters.weeks && filters.weeks.length > 0
           ? filters.weeks
           : filters.isoWeek && filters.isoWeek !== 'ALL'
             ? [filters.isoWeek]
             : [];
+      const recWeekNum = extractWeekNumber(rec.weekNumber || (rec as any).isoWeek || rec.week || (rec as any).weekKey);
       if (selectedWeeks.length > 0 && !selectedWeeks.includes('ALL')) {
-        const recWeekKey = `${rec.isoYear}-W${String(rec.weekNumber).padStart(2, '0')}`;
-        const recShortWeek = rec.week ? rec.week.toUpperCase() : '';
-        const matchesWeek = selectedWeeks.some((sel) => {
-          const filterNorm = sel.toUpperCase();
-          return (
-            recWeekKey === sel ||
-            recShortWeek === filterNorm ||
-            filterNorm.endsWith(String(rec.weekNumber).padStart(2, '0'))
-          );
-        });
-        if (!matchesWeek) return false;
+        const selectedWeekNums = new Set(
+          selectedWeeks
+            .map((w) => extractWeekNumber(w))
+            .filter((n): n is number => n !== null)
+        );
+        if (recWeekNum === null || !selectedWeekNums.has(recWeekNum)) return false;
       }
 
-      // Mes (Multiselección) basado en el Mes Operativo oficial
+      // Mes (Multiselección) basado en el Mes Operativo oficial por semana
       const selectedMonths =
         filters.months && filters.months.length > 0
           ? filters.months
@@ -198,23 +198,20 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
             ? [filters.month]
             : [];
       if (selectedMonths.length > 0 && !selectedMonths.includes('ALL')) {
-        const wNum = rec.weekNumber || (rec as any).isoWeek;
-        const matchesMonth = selectedMonths.some((sel) => {
-          if (wNum) {
-            return isWeekInOperationalMonth(wNum, sel);
-          }
-          const recMonthKey =
-            rec.fecha && /^\d{4}-\d{2}/.test(rec.fecha)
-              ? rec.fecha.slice(0, 7)
-              : `${rec.isoYear}-${String(rec.monthNumber).padStart(2, '0')}`;
-          if (recMonthKey === sel) return true;
-          const selNorm = sel.toUpperCase().trim();
-          const mNum = selNorm.includes('-') ? selNorm.split('-')[1].padStart(2, '0') : selNorm.padStart(2, '0');
-          if (rec.fecha && rec.fecha.slice(5, 7) === mNum) return true;
-          if (rec.monthNumber && String(rec.monthNumber).padStart(2, '0') === mNum) return true;
-          return false;
-        });
-        if (!matchesMonth) return false;
+        const selectedCanonical = new Set(
+          selectedMonths
+            .map((m) => toCanonicalMonth(m))
+            .filter((m) => Boolean(m))
+        );
+
+        const opMonth = recWeekNum !== null
+          ? getOperationalMonthByWeek(recWeekNum)
+          : (rec.fecha || (rec as any).dateOnly || (rec as any).date)
+          ? getOperationalMonthFromDate(rec.fecha || (rec as any).dateOnly || (rec as any).date || '')
+          : '';
+
+        const recCanonical = toCanonicalMonth(opMonth);
+        if (!recCanonical || !selectedCanonical.has(recCanonical)) return false;
       }
 
       // Rango Personalizado de Fechas (startDate / endDate / specificDate)
@@ -253,13 +250,15 @@ export const OvertimeAnalysisView: React.FC<OvertimeAnalysisViewProps> = React.m
     const uniqueEmployees = new Set<string>();
 
     for (const r of filteredMatrixRecords) {
-      const hTot = r.horasTotales !== undefined ? r.horasTotales : (r.hours || 0);
       const hNorm = r.horasNormales !== undefined ? r.horasNormales : (r.hours || 0);
       const hProl = r.horasProlongacion !== undefined ? r.horasProlongacion : 0;
+      const hTot = r.horasTotales !== undefined ? r.horasTotales : hNorm + hProl;
       totalHoras += hTot;
       totalNormal += hNorm;
       totalProlongacion += hProl;
-      if (r.employeeId) uniqueEmployees.add(String(r.employeeId).trim());
+      if (r.employeeId && (hNorm + hProl) > 0) {
+        uniqueEmployees.add(String(r.employeeId).trim());
+      }
     }
 
     return {

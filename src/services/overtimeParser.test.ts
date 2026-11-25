@@ -476,9 +476,13 @@ describe('Overtime Parser & Traffic Light Logic', () => {
         expect(hasCellFillColor({ s: { patternType: 'none' } })).toBe(false);
       });
 
-      it('returns false when fgColor or bgColor is white (FFFFFF)', () => {
+      it('returns false when fgColor or bgColor is white (FFFFFF), transparent (00000000), theme 0 or indexed 64', () => {
         expect(hasCellFillColor({ s: { fgColor: { rgb: 'FFFFFF' } } })).toBe(false);
         expect(hasCellFillColor({ s: { bgColor: { rgb: 'FFFFFFFF' } } })).toBe(false);
+        expect(hasCellFillColor({ s: { fgColor: { rgb: '00000000' } } })).toBe(false);
+        expect(hasCellFillColor({ s: { fgColor: { theme: 0 } } })).toBe(false);
+        expect(hasCellFillColor({ s: { fgColor: { indexed: 64 } } })).toBe(false);
+        expect(hasCellFillColor({ s: { fill: { patternType: 'none' } } })).toBe(false);
       });
 
       it('returns true when patternType is solid', () => {
@@ -627,6 +631,84 @@ describe('Overtime Parser & Traffic Light Logic', () => {
 
         // Verificación de Turno
         expect(rec.turno).toBe('1er Turno, 2do Turno, 3er Turno');
+      });
+
+      it('classifies 0.5 in 2nd shift without color as 0.5 Prolongation, 1 in 3rd shift without color as 1.0 Prolongation, and 1 in 3rd shift with color as 1.0 Overtime', () => {
+        const wb = XLSX.utils.book_new();
+
+        const headerRow = ['DEPTO', 'ACTIVO', 'CLAVE', 'NOMBRE', 'ID SAP', 'NV1', 'NV2', '*'];
+        const days = ['LUNES', 'MARTES', 'MIERCOLES', 'JUEVES', 'VIERNES', 'SABADO', 'DOMINGO'];
+        for (const d of days) {
+          headerRow.push(d, '', '');
+        }
+        headerRow.push('TOTAL');
+
+        const shiftRow = ['', '', '', '', '', '', '', ''];
+        for (let i = 0; i < 7; i++) {
+          shiftRow.push('38', '39', '40');
+        }
+        shiftRow.push('');
+
+        // Employee A:
+        // Lunes: T2=0.5 (sin color) -> 0.5 Prolongación
+        // Martes: T3=1.0 (sin color) -> 1.0 Prolongación
+        // Miércoles: T3=1.0 (CON color) -> 1.0 Horas Extra Normales (0 Prolongación)
+        const rowEmpA: any[] = ['OPERACIONES', 1, '9001', 'MARIO RUIZ', 'SAP-9001', '', '', ''];
+        // Lunes: T1='', T2=0.5, T3=''
+        rowEmpA.push('', 0.5, '');
+        // Martes: T1='', T2='', T3=1.0
+        rowEmpA.push('', '', 1.0);
+        // Miércoles: T1='', T2='', T3=1.0
+        rowEmpA.push('', '', 1.0);
+        // Jueves a Domingo (4 días * 3 = 12 vacías)
+        for (let i = 0; i < 12; i++) {
+          rowEmpA.push('');
+        }
+        rowEmpA.push(2.5); // Total
+
+        const aoa: any[][] = [
+          ['GRUPO INDUSTRIAL', 'DEL 26 AL 1 octubre DEL 2026'],
+          ['MATRIZ SEMANAL DE TIEMPO EXTRA'],
+          headerRow,
+          shiftRow,
+          rowEmpA,
+        ];
+
+        const ws = XLSX.utils.aoa_to_sheet(aoa);
+
+        // Celda Miércoles T3 (Fila 4, Col I..K Lunes(8..10), L..N Martes(11..13), O..Q Miércoles(14..16) -> T3 es Col 16)
+        // Con color visible
+        ws[XLSX.utils.encode_cell({ r: 4, c: 16 })].s = {
+          patternType: 'solid',
+          fgColor: { rgb: 'FFFF00' },
+        };
+
+        // Celda Lunes T2 (Col 9) y Martes T3 (Col 13) sin color explícito o con fondo blanco/auto
+        ws[XLSX.utils.encode_cell({ r: 4, c: 9 })].s = {
+          patternType: 'none',
+        };
+        ws[XLSX.utils.encode_cell({ r: 4, c: 13 })].s = {
+          fgColor: { rgb: 'FFFFFF' },
+        };
+
+        XLSX.utils.book_append_sheet(wb, ws, '26-01');
+
+        const result = parseWeeklyMatrixWorkbook(wb);
+        expect(result.records).toHaveLength(1);
+
+        const rec = result.records[0];
+        // Prolongación esperada:
+        // - Lunes 2do turno (0.5 sin color): 0.5 Prolongación
+        // - Martes 3er turno (1.0 sin color): 1.0 Prolongación
+        // Total Prolongación = 1.5
+        expect(rec.horasProlongacion).toBe(1.5);
+
+        // Horas Extra Normales esperadas:
+        // - Miércoles 3er turno (1.0 CON color): 1.0 Horas Extra Normales (0 Prolongación)
+        // Total Normales = 1.0
+        expect(rec.horasNormales).toBe(1.0);
+
+        expect(rec.horasTotales).toBe(2.5);
       });
 
       it('cross-references Líder de Área from Base TE (by ID and by Department)', () => {
