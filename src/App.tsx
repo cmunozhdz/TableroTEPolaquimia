@@ -9,7 +9,13 @@ import {
   ThresholdConfig,
   WeeklyMatrixRecord,
 } from './types';
-import { AppStorage, DEFAULT_THRESHOLDS, PrecalculatedCatalogs } from './services/storage';
+import {
+  AppStorage,
+  DEFAULT_THRESHOLDS,
+  PrecalculatedCatalogs,
+  APP_DATA_VERSION,
+  STORAGE_KEY_APP_DATA_VERSION,
+} from './services/storage';
 import { computeKPIs, extractBaseTeLeaderCatalog } from './services/kpiEngine';
 import {
   enrichMatrixWithLeaders,
@@ -276,18 +282,36 @@ export default function App() {
     }
   };
 
-  // Arquitectura Cache-First Instantánea:
-  // 1. Mostrar de inmediato datos procesados de IndexedDB al montar sin esperar a la red
-  // 2. Si IndexedDB ya contiene datos, NO descargar automáticamente desde Google Sheets
-  // 3. Descargar únicamente si la base está completamente vacía (primera visita) o por clic manual
+  // Arquitectura Cache-First con versionado estricto APP_DATA_VERSION:
+  // 1. Si la versión guardada en localStorage no coincide con APP_DATA_VERSION (o no existe),
+  //    se limpian las tablas de IndexedDB y se dispara sincronización inmediata desde Google Sheets.
+  // 2. Si la versión coincide y hay datos, se cargan de inmediato desde IndexedDB.
+  // 3. Si la base está vacía por cualquier motivo, se realiza la descarga inicial.
   useEffect(() => {
     let isMounted = true;
     const initApp = async () => {
       try {
         await AppStorage.init();
+
+        // Control de versión de datos de la aplicación
+        let needsVersionSync = false;
+        try {
+          const storedVersion = localStorage.getItem(STORAGE_KEY_APP_DATA_VERSION);
+          if (storedVersion !== APP_DATA_VERSION) {
+            console.log(
+              `[DataVersion] Versión detectada: "${storedVersion}". Actualizando a "${APP_DATA_VERSION}". Limpiando IndexedDB y sincronizando...`
+            );
+            await AppStorage.clearAllData();
+            localStorage.setItem(STORAGE_KEY_APP_DATA_VERSION, APP_DATA_VERSION);
+            needsVersionSync = true;
+          }
+        } catch (storageErr) {
+          console.warn('[DataVersion] Error al verificar localStorage:', storageErr);
+        }
+
         await reloadData();
 
-        // Verificar si la base local está completamente vacía
+        // Verificar si la base local está completamente vacía o requiere sincronización por cambio de versión
         const [otCount, attCount, matrizCount] = await Promise.all([
           AppStorage.getOvertimeRecords().then((r) => r.length),
           AppStorage.getAttendanceRecords().then((r) => r.length),
@@ -295,8 +319,7 @@ export default function App() {
         ]);
 
         const isCompletelyEmpty = otCount === 0 && attCount === 0 && matrizCount === 0;
-        if (isCompletelyEmpty && isMounted) {
-          // Descarga inicial solo cuando IndexedDB no tiene registros
+        if ((needsVersionSync || isCompletelyEmpty) && isMounted) {
           handleSyncCloud();
         }
       } catch (err) {

@@ -211,6 +211,9 @@ export class BioTimeDatabase extends Dexie {
   }
 }
 
+export const APP_DATA_VERSION = '2026-11-27-v2';
+export const STORAGE_KEY_APP_DATA_VERSION = 'pcat_app_data_version';
+
 export const CACHE_SCHEMA_VERSION = 'v8_matrix_color_shift_classification';
 export const STORAGE_KEY_CACHE_SCHEMA = 'pcat_cache_schema_version';
 
