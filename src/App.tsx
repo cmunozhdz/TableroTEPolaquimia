@@ -42,9 +42,6 @@ const AttendanceAnalysisView = React.lazy(() =>
 const DepartmentsLeadersView = React.lazy(() =>
   import('./components/views/DepartmentsLeadersView').then((m) => ({ default: m.DepartmentsLeadersView }))
 );
-const DataAuditView = React.lazy(() =>
-  import('./components/views/DataAuditView').then((m) => ({ default: m.DataAuditView }))
-);
 const FileImportView = React.lazy(() =>
   import('./components/views/FileImportView').then((m) => ({ default: m.FileImportView }))
 );
@@ -696,13 +693,6 @@ export default function App() {
                 />
               )}
 
-              {currentSection === 'audit' && (
-                <DataAuditView
-                  incidents={auditIncidents}
-                  onClearIncidents={handleClearIncidents}
-                />
-              )}
-
               {currentSection === 'import' && (
                 <FileImportView
                   reasonsCatalog={reasonsCatalog}
@@ -716,6 +706,12 @@ export default function App() {
                   onUpdateBatch={handleUpdateBatch}
                   onClearDemoData={handleClearDemoData}
                   onRefreshData={reloadData}
+                  onSyncCloud={handleSyncCloud}
+                  isSyncing={isSyncing}
+                  lastSyncTimestamp={lastSyncTimestamp}
+                  weeklyMatrixRecords={weeklyMatrixRecords}
+                  annualOvertimeRecords={annualOvertimeRecords}
+                  absenceRecords={absenceRecords}
                   totalRecords={{
                     ot: overtimeRecords.length,
                     att: attendanceRecords.length,

@@ -1,756 +1,580 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
-  AttendanceRecord,
+  AbsenceRecord,
+  AnnualOvertimeRecord,
   ImportHistoryItem,
-  OvertimeRecord,
   ReasonCatalogItem,
+  WeeklyMatrixRecord,
 } from '../../types';
-import {
-  generateSampleBioTimeFile,
-  parseUploadedExcelFile,
-} from '../../services/excelParser';
-import { AppStorage } from '../../services/storage';
-import { db } from '../../services/db';
-import { ConfirmationModal } from '../ConfirmationModal';
+import { formatSyncTimestampDisplay } from '../../services/cloudSync';
 
-interface FileImportViewProps {
-  reasonsCatalog: ReasonCatalogItem[];
+export interface FileImportViewProps {
+  reasonsCatalog?: ReasonCatalogItem[];
   importHistory: ImportHistoryItem[];
-  onImportCompleted: () => void;
-  onClearDatabase: () => void;
-  onDeleteBatch: (batchId: string, fileName?: string) => void;
-  onUpdateBatch: (batchId: string, updated: Partial<ImportHistoryItem>) => void;
-  onClearDemoData: () => void;
+  onImportCompleted?: () => void;
+  onClearDatabase?: () => void;
+  onDeleteBatch?: (batchId: string, fileName?: string) => void;
+  onUpdateBatch?: (batchId: string, updated: Partial<ImportHistoryItem>) => void;
+  onClearDemoData?: () => void;
   onRefreshData: () => void;
+  onSyncCloud?: () => Promise<void>;
+  isSyncing?: boolean;
+  lastSyncTimestamp?: string | null;
+  weeklyMatrixRecords?: WeeklyMatrixRecord[];
+  annualOvertimeRecords?: AnnualOvertimeRecord[];
+  absenceRecords?: AbsenceRecord[];
   totalRecords: { ot: number; att: number };
 }
 
+// Alias de exportación para compatibilidad con ImportHistoryView
+export const ImportHistoryView: React.FC<FileImportViewProps> = (props) => (
+  <FileImportView {...props} />
+);
+
 export const FileImportView: React.FC<FileImportViewProps> = ({
-  reasonsCatalog,
   importHistory,
-  onImportCompleted,
-  onClearDatabase,
-  onDeleteBatch,
-  onUpdateBatch,
-  onClearDemoData,
   onRefreshData,
+  onSyncCloud,
+  isSyncing = false,
+  lastSyncTimestamp,
+  weeklyMatrixRecords = [],
+  annualOvertimeRecords = [],
+  absenceRecords = [],
   totalRecords,
 }) => {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [processing, setProcessing] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [internalSyncing, setInternalSyncing] = useState(false);
+  const [toastMessage, setToastMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
-  // In-UI Confirmation Modal state (no window.confirm, 100% iframe compatible)
-  const [confirmModal, setConfirmModal] = useState<{
-    isOpen: boolean;
-    title: string;
-    message: string;
-    confirmText?: string;
-    cancelText?: string;
-    type?: 'danger' | 'warning' | 'info';
-    onConfirm: () => void;
-  }>({
-    isOpen: false,
-    title: '',
-    message: '',
-    onConfirm: () => {},
-  });
+  const showToast = (type: 'success' | 'error', text: string) => {
+    setToastMessage({ type, text });
+    setTimeout(() => {
+      setToastMessage((prev) => (prev?.text === text ? null : prev));
+    }, 4500);
+  };
 
-  // Edit batch modal state
-  const [editingBatch, setEditingBatch] = useState<ImportHistoryItem | null>(null);
-  const [editFileName, setEditFileName] = useState('');
-  const [editDateRange, setEditDateRange] = useState('');
-
-  // Staged Preview state
-  interface StagedImport {
-    file: File;
-    fileType: 'overtime' | 'attendance' | 'reasons_catalog' | 'unknown';
-    detectedHeaderRow: number;
-    sheetName: string;
-    totalRows: number;
-    dateRange: { start: string; end: string } | null;
-    columnsFound: string[];
-    records: (OvertimeRecord | AttendanceRecord)[];
-    newCount: number;
-    updatedCount: number;
-    ignoredCount: number;
-    rejectedCount: number;
-  }
-
-  const [staged, setStaged] = useState<StagedImport | null>(null);
-
-  const handleProcessFile = async (file: File) => {
-    const isExcel = file.name.endsWith('.xlsx') || file.name.endsWith('.xls');
-    const isCsv = file.name.toLowerCase().endsWith('.csv');
-    if (!isExcel && !isCsv) {
-      setErrorMessage('Por favor seleccione un archivo válido (.xlsx, .xls o .csv).');
-      return;
-    }
-
+  // Sincronización manual bajo demanda conectada al flujo de Google Sheets
+  const handleSyncNow = async () => {
+    if (isSyncing || internalSyncing) return;
+    setInternalSyncing(true);
     try {
-      setProcessing(true);
-      setErrorMessage(null);
-      setSuccessMessage(null);
-
-      const parsed = await parseUploadedExcelFile(file, reasonsCatalog);
-
-      if (parsed.records.length === 0) {
-        setErrorMessage(
-          'No se encontraron filas con datos válidos en el archivo. Verifique que las columnas inicien en la fila 3 como en BioTime estándar.'
-        );
-        setProcessing(false);
-        return;
-      }
-
-      // Pre-calculate idempotency diff against current database
-      let newCount = 0;
-      let updatedCount = 0;
-      let ignoredCount = 0;
-      const rejectedCount = parsed.incidents.filter((i) => i.severity === 'critica').length;
-
-      if (parsed.fileType === 'overtime') {
-        const overtimeList = await AppStorage.getOvertimeRecords();
-        const currentOT = new Map(overtimeList.map((r) => [r.id, r]));
-        (parsed.records as OvertimeRecord[]).forEach((rec) => {
-          if (!currentOT.has(rec.id)) {
-            newCount++;
-            currentOT.set(rec.id, rec);
-          } else {
-            const cur = currentOT.get(rec.id)!;
-            const changed =
-              cur.status !== rec.status ||
-              cur.approvedHours !== rec.approvedHours ||
-              cur.requestedHours !== rec.requestedHours ||
-              cur.reason !== rec.reason ||
-              cur.startDate !== rec.startDate ||
-              cur.endDate !== rec.endDate ||
-              cur.isoWeek !== rec.isoWeek ||
-              cur.isoYear !== rec.isoYear ||
-              cur.dateOnly !== rec.dateOnly ||
-              cur.startTime !== rec.startTime ||
-              cur.endTime !== rec.endTime;
-            if (changed) {
-              updatedCount++;
-              currentOT.set(rec.id, rec);
-            } else {
-              ignoredCount++;
-            }
-          }
-        });
+      if (onSyncCloud) {
+        await onSyncCloud();
       } else {
-        const attendanceList = await AppStorage.getAttendanceRecords();
-        const currentAtt = new Map(attendanceList.map((r) => [r.id, r]));
-        (parsed.records as AttendanceRecord[]).forEach((rec) => {
-          if (!currentAtt.has(rec.id)) {
-            newCount++;
-            currentAtt.set(rec.id, rec);
-          } else {
-            const cur = currentAtt.get(rec.id)!;
-            const changed =
-              cur.realIn !== rec.realIn ||
-              cur.realOut !== rec.realOut ||
-              cur.absenceStatus !== rec.absenceStatus ||
-              cur.exception !== rec.exception;
-            if (changed) {
-              updatedCount++;
-              currentAtt.set(rec.id, rec);
-            } else {
-              ignoredCount++;
-            }
-          }
-        });
+        await onRefreshData();
       }
-
-      setStaged({
-        file,
-        fileType: parsed.fileType,
-        detectedHeaderRow: parsed.detectedHeaderRow,
-        sheetName: parsed.sheetName,
-        totalRows: parsed.totalRowsRead,
-        dateRange: parsed.dateRange,
-        columnsFound: parsed.columnsFound,
-        records: parsed.records,
-        newCount,
-        updatedCount,
-        ignoredCount,
-        rejectedCount,
-      });
-
-      if (parsed.incidents.length > 0) {
-        await AppStorage.addAuditIncidents(parsed.incidents);
-      }
+      showToast('success', 'Fuentes de datos sincronizadas exitosamente desde la nube.');
     } catch (err: unknown) {
-      setErrorMessage(
-        `Error al procesar el archivo Excel: ${err instanceof Error ? err.message : String(err)}`
-      );
+      console.error('Error al sincronizar fuentes en la nube:', err);
+      const msg = err instanceof Error ? err.message : 'Error inesperado al sincronizar con Google Sheets';
+      showToast('error', `Error al sincronizar: ${msg}`);
     } finally {
-      setProcessing(false);
+      setInternalSyncing(false);
     }
   };
 
-  const handleConfirmImport = async () => {
-    if (!staged) return;
+  const syncingActive = isSyncing || internalSyncing;
 
-    try {
-      setProcessing(true);
-      const batchId = `BATCH_${Date.now()}`;
+  // Cálculos de resumen para la Matriz Semanal (Formato A 26v1)
+  const matrizSummary = useMemo(() => {
+    const count = weeklyMatrixRecords.length;
+    const batch = importHistory.find(
+      (b) => b.batchId === 'BATCH_CLOUD_MATRIZ_TE' || b.id === 'BATCH_CLOUD_MATRIZ_TE'
+    );
+    const weeksSet = new Set<string>();
+    const dates: string[] = [];
 
-      // Assign the batchId and fileName to records
-      const stampedRecords = staged.records.map((r) => ({
-        ...r,
-        importBatchId: batchId,
-        sourceFile: staged.file.name,
-      }));
+    weeklyMatrixRecords.forEach((r) => {
+      if (r.week) weeksSet.add(r.week);
+      if (r.startDate) dates.push(r.startDate);
+      if (r.endDate) dates.push(r.endDate);
+    });
 
-      if (staged.fileType === 'overtime') {
-        if (staged.file && staged.file.name) {
-          const currentRecords = await AppStorage.getOvertimeRecords();
-          const oldFileRecords = currentRecords.filter((r) => r.sourceFile === staged.file.name);
-          if (oldFileRecords.length > 0) {
-            await db.overtimeRecords.bulkDelete(oldFileRecords.map((r) => r.id));
-          }
-        }
-        await AppStorage.upsertOvertimeRecords(stampedRecords as OvertimeRecord[], batchId);
-      } else {
-        await AppStorage.upsertAttendanceRecords(stampedRecords as AttendanceRecord[], batchId);
-      }
+    dates.sort();
+    const rangeDisplay =
+      dates.length > 0
+        ? `${dates[0]} al ${dates[dates.length - 1]}`
+        : batch?.dateRangeCovered || (count > 0 ? 'Periodo activo en matriz' : 'Sin datos');
 
-      const historyItem: ImportHistoryItem = {
-        id: `hist-${Date.now()}`,
-        batchId,
-        fileName: staged.file.name,
-        fileType: staged.fileType === 'overtime' ? 'overtime' : 'attendance',
-        importedAt: new Date().toISOString(),
-        user: 'Usuario BioTime Local',
-        totalRows: staged.totalRows,
-        newRecords: staged.newCount,
-        updatedRecords: staged.updatedCount,
-        ignoredRecords: staged.ignoredCount,
-        rejectedRecords: staged.rejectedCount,
-        dateRangeCovered: staged.dateRange
-          ? `${staged.dateRange.start} a ${staged.dateRange.end}`
-          : 'Periodo no especificado',
-        status: staged.rejectedCount > 0 ? 'CON_ADVERTENCIAS' : 'COMPLETADO',
+    const weeksDisplay =
+      weeksSet.size > 0
+        ? `${weeksSet.size} semana(s) detectada(s)`
+        : 'Semanal';
+
+    return {
+      count,
+      status: count > 0 ? 'Conectado / Activo' : 'En espera',
+      dateRange: rangeDisplay,
+      weeksDisplay,
+      lastSync: batch?.importedAt || lastSyncTimestamp || null,
+    };
+  }, [weeklyMatrixRecords, importHistory, lastSyncTimestamp]);
+
+  // Cálculos de resumen para el Catálogo Maestro de Personal y Líderes (Base TE)
+  const baseTeSummary = useMemo(() => {
+    const count = annualOvertimeRecords.length > 0 ? annualOvertimeRecords.length : totalRecords.ot;
+    const batch = importHistory.find(
+      (b) => b.batchId === 'BATCH_CLOUD_GOOGLE_SHEETS_TE' || b.id === 'BATCH_CLOUD_GOOGLE_SHEETS_TE'
+    );
+
+    const dates: string[] = [];
+    annualOvertimeRecords.forEach((r) => {
+      if (r.fecha) dates.push(r.fecha);
+    });
+    dates.sort();
+
+    const rangeDisplay =
+      dates.length > 0
+        ? `${dates[0]} al ${dates[dates.length - 1]}`
+        : batch?.dateRangeCovered || (count > 0 ? 'Acumulado anual consolidado' : 'Sin datos');
+
+    return {
+      count,
+      status: count > 0 ? 'Conectado / Activo' : 'En espera',
+      dateRange: rangeDisplay,
+      lastSync: batch?.importedAt || lastSyncTimestamp || null,
+    };
+  }, [annualOvertimeRecords, totalRecords.ot, importHistory, lastSyncTimestamp]);
+
+  // Cálculos de resumen para el Reporte de Ausentismo / Incidencias
+  const absencesSummary = useMemo(() => {
+    const count = absenceRecords.length > 0 ? absenceRecords.length : totalRecords.att;
+    const batch = importHistory.find(
+      (b) => b.batchId === 'BATCH_CLOUD_GOOGLE_SHEETS_ASIST' || b.id === 'BATCH_CLOUD_GOOGLE_SHEETS_ASIST'
+    );
+
+    const dates: string[] = [];
+    absenceRecords.forEach((r) => {
+      if (r.startDate) dates.push(r.startDate);
+      if (r.endDate) dates.push(r.endDate);
+    });
+    dates.sort();
+
+    const rangeDisplay =
+      dates.length > 0
+        ? `${dates[0]} al ${dates[dates.length - 1]}`
+        : batch?.dateRangeCovered || (count > 0 ? 'Periodo de incidencias activo' : 'Sin datos');
+
+    return {
+      count,
+      status: count > 0 ? 'Conectado / Activo' : 'En espera',
+      dateRange: rangeDisplay,
+      lastSync: batch?.importedAt || lastSyncTimestamp || null,
+    };
+  }, [absenceRecords, totalRecords.att, importHistory, lastSyncTimestamp]);
+
+  // Definición de las 3 fuentes conectadas oficiales
+  const connectedSources = [
+    {
+      id: 'matriz_te',
+      name: 'Matriz Semanal de Tiempo Extra',
+      format: 'Formato A 26v1',
+      icon: 'bi-grid-3x3-gap-fill',
+      iconBg: 'bg-indigo-50 text-indigo-600 border-indigo-200',
+      badgeColor: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+      status: matrizSummary.status,
+      count: matrizSummary.count,
+      recordLabel: 'registros de matriz',
+      extraDetail: matrizSummary.weeksDisplay,
+      dateRange: matrizSummary.dateRange,
+      lastSync: matrizSummary.lastSync,
+      description: 'Matriz operacional semanal con desglose de prolongación y horas extraordinarias por turno.',
+    },
+    {
+      id: 'base_te',
+      name: 'Catálogo Maestro de Personal y Líderes',
+      format: 'Base TE (Concentrado Anual)',
+      icon: 'bi-people-fill',
+      iconBg: 'bg-blue-50 text-blue-600 border-blue-200',
+      badgeColor: 'bg-blue-50 text-blue-700 border-blue-200',
+      status: baseTeSummary.status,
+      count: baseTeSummary.count,
+      recordLabel: 'registros históricos',
+      extraDetail: 'Padrón activo + líderes',
+      dateRange: baseTeSummary.dateRange,
+      lastSync: baseTeSummary.lastSync,
+      description: 'Concentrado histórico anual de tiempo extra, validaciones sindicales y catálogo de líderes.',
+    },
+    {
+      id: 'absences',
+      name: 'Reporte de Ausentismo / Incidencias',
+      format: 'Concentrado de Ausencias',
+      icon: 'bi-calendar2-week-fill',
+      iconBg: 'bg-amber-50 text-amber-600 border-amber-200',
+      badgeColor: 'bg-amber-50 text-amber-700 border-amber-200',
+      status: absencesSummary.status,
+      count: absencesSummary.count,
+      recordLabel: 'incidencias registradas',
+      extraDetail: 'Incapacidades y permisos',
+      dateRange: absencesSummary.dateRange,
+      lastSync: absencesSummary.lastSync,
+      description: 'Bitácora oficial de ausentismo, justificaciones, licencias y costos por colaborador.',
+    },
+  ];
+
+  // Orden cronológico descendente para la bitácora de sincronizaciones
+  const sortedHistory = useMemo(() => {
+    return [...importHistory].sort((a, b) => {
+      const timeA = new Date(a.importedAt).getTime() || 0;
+      const timeB = new Date(b.importedAt).getTime() || 0;
+      return timeB - timeA;
+    });
+  }, [importHistory]);
+
+  const getSourceDisplayName = (item: ImportHistoryItem): { title: string; badge: string; color: string } => {
+    const raw = `${item.fileName || ''} ${item.batchId || ''}`.toLowerCase();
+    if (raw.includes('matriz') || raw.includes('prolongacion') || raw.includes('formato a')) {
+      return {
+        title: 'Matriz Semanal de Tiempo Extra (Formato A 26v1)',
+        badge: 'Matriz Semanal',
+        color: 'bg-indigo-50 text-indigo-700 border-indigo-200',
       };
-
-      await AppStorage.addImportBatch(historyItem);
-
-      setStaged(null);
-      setSuccessMessage(`Archivo "${staged.file.name}" importado exitosamente a la base de datos local.`);
-      setTimeout(() => setSuccessMessage(null), 4000);
-      onImportCompleted();
-    } catch (err) {
-      setErrorMessage(
-        `Error al guardar registros en la base de datos: ${err instanceof Error ? err.message : String(err)}`
-      );
-    } finally {
-      setProcessing(false);
     }
+    if (raw.includes('asist') || raw.includes('ausenc') || item.fileType === 'attendance') {
+      return {
+        title: 'Reporte de Ausentismo / Incidencias',
+        badge: 'Ausentismo',
+        color: 'bg-amber-50 text-amber-700 border-amber-200',
+      };
+    }
+    return {
+      title: 'Catálogo Maestro de Personal y Líderes (Base TE)',
+      badge: 'Base TE',
+      color: 'bg-blue-50 text-blue-700 border-blue-200',
+    };
   };
-
-  const handleOpenEdit = (batch: ImportHistoryItem) => {
-    setEditingBatch(batch);
-    setEditFileName(batch.fileName);
-    setEditDateRange(batch.dateRangeCovered);
-  };
-
-  const handleSaveEdit = () => {
-    if (!editingBatch) return;
-    onUpdateBatch(editingBatch.batchId, {
-      fileName: editFileName,
-      dateRangeCovered: editDateRange,
-    });
-    setEditingBatch(null);
-    setSuccessMessage('Lote actualizado correctamente.');
-    setTimeout(() => setSuccessMessage(null), 3000);
-  };
-
-  // Safe In-UI Handlers replacing window.confirm
-  const handleDeleteBatchClick = (batch: ImportHistoryItem) => {
-    setConfirmModal({
-      isOpen: true,
-      title: `¿Eliminar lote "${batch.fileName}"?`,
-      message: `Esta acción eliminará el lote ${batch.batchId} y TODOS sus registros asociados de la base de datos (tanto de Tiempo Extra como de Asistencia). Las estadísticas se recalcularán inmediatamente.`,
-      confirmText: 'Sí, Eliminar Lote',
-      cancelText: 'Cancelar',
-      type: 'danger',
-      onConfirm: () => {
-        onDeleteBatch(batch.batchId, batch.fileName);
-        setSuccessMessage(`Lote "${batch.fileName}" y sus registros fueron eliminados.`);
-        setTimeout(() => setSuccessMessage(null), 3000);
-      },
-    });
-  };
-
-  const handleClearDemoClick = () => {
-    setConfirmModal({
-      isOpen: true,
-      title: '¿Eliminar todos los datos ficticios / demo?',
-      message:
-        'Se eliminarán todos los registros de demostración iniciales para que la aplicación opere ÚNICAMENTE con tus reportes reales de BioTime.',
-      confirmText: 'Sí, Eliminar Datos Ficticios',
-      cancelText: 'Cancelar',
-      type: 'warning',
-      onConfirm: () => {
-        onClearDemoData();
-        setSuccessMessage('Datos ficticios eliminados. La base de datos operará con tus reportes.');
-        setTimeout(() => setSuccessMessage(null), 3500);
-      },
-    });
-  };
-
-  const handleClearAllClick = () => {
-    setConfirmModal({
-      isOpen: true,
-      title: '¿Vaciar completamente la base de datos?',
-      message:
-        'ADVERTENCIA: Esta acción eliminará absolutamente todos los registros de asistencia, tiempo extra y lotes importados. La base de datos quedará en 0 registros.',
-      confirmText: 'Sí, Vaciar Base de Datos',
-      cancelText: 'Cancelar',
-      type: 'danger',
-      onConfirm: () => {
-        onClearDatabase();
-        setSuccessMessage('Base de datos vaciada. Lista para importar reportes desde cero.');
-        setTimeout(() => setSuccessMessage(null), 3500);
-      },
-    });
-  };
-
-  const handleRefreshBatchClick = (batch: ImportHistoryItem) => {
-    onRefreshData();
-    setSuccessMessage(`Estadísticas del lote "${batch.fileName}" recalculadas.`);
-    setTimeout(() => setSuccessMessage(null), 3000);
-  };
-
-  const hasDemoData =
-    importHistory.some((h) => h.batchId.startsWith('BATCH_INIT_')) ||
-    totalRecords.ot === 7 ||
-    totalRecords.att === 132;
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="bg-white rounded-xl p-5 border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2 py-0.5 rounded text-xs font-semibold bg-blue-100 text-blue-800">
-              Centro de Ingestión y Gestión de Datos
-            </span>
-            <span className="text-xs text-slate-500 font-medium">
-              Fuente de la Verdad: Archivos BioTime Importados
-            </span>
-          </div>
-          <h2 className="text-xl font-bold text-slate-900">
-            Importación e Historial de Reportes
-          </h2>
-          <p className="text-xs text-slate-600 mt-0.5">
-            Carga tus reportes originales de <strong>Tiempo Extra</strong> y <strong>Total de Asistencia</strong>. Puedes eliminar lotes, actualizarlos o editarlos directamente con los botones de acción.
-          </p>
-        </div>
-
-        {/* Global Toolbar: Actualizar, Eliminar Datos Ficticios, Limpiar Todo */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={() => {
-              onRefreshData();
-              setSuccessMessage('Base de datos y estadísticas recalculadas.');
-              setTimeout(() => setSuccessMessage(null), 3000);
-            }}
-            className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-            title="Recalcular métricas sobre todos los registros cargados"
-          >
-            <i className="bi bi-arrow-repeat text-blue-600"></i>
-            <span>Actualizar Datos</span>
-          </button>
-
-          {hasDemoData && (
-            <button
-              type="button"
-              onClick={handleClearDemoClick}
-              className="px-3 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-              title="Elimina únicamente los datos de demostración precalibrados"
-            >
-              <i className="bi bi-trash3 text-amber-700"></i>
-              <span>Eliminar Datos Ficticios</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={handleClearAllClick}
-            className="px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-300 text-rose-800 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
-            title="Borra todos los registros para iniciar desde cero"
-          >
-            <i className="bi bi-x-circle text-rose-600"></i>
-            <span>Limpiar Todo (0 reg.)</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Source of Truth Info Card */}
-      <div className="bg-slate-900 text-white rounded-xl p-4 shadow-sm border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-lg bg-blue-600/30 text-blue-400 flex items-center justify-center text-lg border border-blue-500/30">
-            <i className="bi bi-database-check"></i>
-          </div>
-          <div>
-            <div className="font-bold text-slate-100">
-              Estado de la Base de Datos: {totalRecords.ot} registros TE • {totalRecords.att} registros Asistencia
-            </div>
-            <div className="text-slate-400 text-[11px]">
-              {importHistory.length > 0
-                ? `${importHistory.length} lote(s) en historial. Cada fila importada se valida con el Catálogo Oficial de 20 Motivos.`
-                : 'Sin lotes importados todavía. Usa el botón azul abajo para seleccionar tu archivo de BioTime.'}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => generateSampleBioTimeFile('overtime')}
-            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <i className="bi bi-file-earmark-spreadsheet text-emerald-400"></i>
-            <span>Plantilla TE (.xlsx)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => generateSampleBioTimeFile('attendance')}
-            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 text-xs flex items-center gap-1 cursor-pointer"
-          >
-            <i className="bi bi-file-earmark-spreadsheet text-blue-400"></i>
-            <span>Plantilla Asistencia (.xlsx)</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Messages */}
-      {errorMessage && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <i className="bi bi-exclamation-triangle-fill text-rose-600 text-base"></i>
-            <span>{errorMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setErrorMessage(null)}
-            className="text-rose-500 hover:text-rose-800"
-          >
-            <i className="bi bi-x-lg"></i>
-          </button>
-        </div>
-      )}
-
-      {successMessage && (
-        <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <i className="bi bi-check-circle-fill text-emerald-600 text-base"></i>
-            <span>{successMessage}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSuccessMessage(null)}
-            className="text-emerald-500 hover:text-emerald-800"
-          >
-            <i className="bi bi-x-lg"></i>
-          </button>
-        </div>
-      )}
-
-      {/* Hidden File Input (Always accessible) */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept=".xlsx, .xls, .csv"
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files && e.target.files[0]) {
-            handleProcessFile(e.target.files[0]);
-            // Reset input value so same file can be selected again if needed
-            e.target.value = '';
-          }
-        }}
-      />
-
-      {/* Drag & Drop Upload Zone with Explicit Primary Button */}
-      {!staged && (
+    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      {/* Toast Notification */}
+      {toastMessage && (
         <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-              handleProcessFile(e.dataTransfer.files[0]);
-            }
-          }}
-          className={`border-2 border-dashed rounded-2xl p-9 text-center transition-all bg-white ${
-            isDragging
-              ? 'border-blue-500 bg-blue-50/50 scale-[1.01]'
-              : 'border-slate-300 hover:border-blue-400'
+          className={`p-4 rounded-xl border flex items-center justify-between text-xs font-semibold shadow-md transition-all ${
+            toastMessage.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
           }`}
         >
-          <div className="w-16 h-16 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto mb-3 ring-8 ring-blue-50/50">
-            {processing ? (
-              <i className="bi bi-arrow-repeat text-2xl animate-spin"></i>
-            ) : (
-              <i className="bi bi-cloud-arrow-up-fill text-3xl"></i>
-            )}
+          <div className="flex items-center gap-2.5">
+            <i
+              className={`bi ${
+                toastMessage.type === 'success'
+                  ? 'bi-check-circle-fill text-emerald-600'
+                  : 'bi-exclamation-triangle-fill text-rose-600'
+              } text-base`}
+            ></i>
+            <span>{toastMessage.text}</span>
           </div>
-
-          <h3 className="text-base font-bold text-slate-800">
-            {processing ? 'Analizando estructura BioTime...' : 'Cargar reporte de "Total de Asistencia" o "Tiempo Extra"'}
-          </h3>
-          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto mb-4">
-            Soporta archivos Excel (.xlsx, .xls) y CSV (.csv) exportados de BioTime o Google Sheets. Los datos se extraen respetando los encabezados correspondientes.
-          </p>
-
-          {/* Primary Action Button */}
-          <div className="flex justify-center mb-3">
-            <button
-              type="button"
-              disabled={processing}
-              onClick={() => fileInputRef.current?.click()}
-              className="px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md flex items-center gap-2 transition-all cursor-pointer hover:shadow-lg active:scale-95"
-            >
-              <i className="bi bi-file-earmark-arrow-up-fill text-base"></i>
-              <span>Seleccionar Archivo Excel (.xlsx)</span>
-            </button>
-          </div>
-
-          <div className="mt-2 flex items-center justify-center gap-4 text-xs text-slate-500 flex-wrap">
-            <span className="flex items-center gap-1 font-medium">
-              <i className="bi bi-check2-circle text-emerald-600"></i> Detección Automática
-            </span>
-            <span className="flex items-center gap-1 font-medium">
-              <i className="bi bi-shield-check text-blue-600"></i> Validación vs 20 Motivos Oficiales
-            </span>
-            <span className="flex items-center gap-1 font-medium">
-              <i className="bi bi-building text-purple-600"></i> Todas las Empresas en TE | Polaquimia, MLBM, Barteleu en Asistencia
-            </span>
-          </div>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="p-1 hover:opacity-75 cursor-pointer text-slate-500"
+            title="Cerrar aviso"
+          >
+            <i className="bi bi-x-lg"></i>
+          </button>
         </div>
       )}
 
-      {/* Pre-Import Validation Modal / Card */}
-      {staged && (
-        <div className="bg-white rounded-xl border border-blue-200 shadow-md p-6 space-y-5">
-          <div className="flex items-start justify-between border-b border-slate-100 pb-4">
+      {/* Header del Monitor de Fuentes */}
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div>
+          <div className="flex items-center gap-2.5">
+            <span className="p-2 rounded-xl bg-blue-50 text-blue-600 border border-blue-100 flex items-center justify-center">
+              <i className="bi bi-cloud-check text-xl"></i>
+            </span>
             <div>
-              <div className="flex items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded text-xs font-bold uppercase bg-blue-600 text-white">
-                  Vista Previa de Importación
-                </span>
-                <span className="text-xs font-mono text-slate-600 font-semibold">
-                  {staged.file.name}
-                </span>
-              </div>
-              <h3 className="text-lg font-bold text-slate-900 mt-1">
-                Tipo Detectado: {staged.fileType === 'overtime' ? 'Tiempo Extra' : 'Total de Asistencia'}
-              </h3>
-              <p className="text-xs text-slate-500">
-                Encabezados detectados en la <strong>fila {staged.detectedHeaderRow + 1}</strong> • Hoja: <strong>{staged.sheetName}</strong>
+              <h2 className="text-lg font-bold text-slate-900 leading-tight">
+                Fuentes e Historial de Sincronización
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Monitor centralizado de fuentes conectadas en Google Sheets y bitácora de sincronización en modo solo lectura.
               </p>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setStaged(null)}
-              className="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"
-            >
-              <i className="bi bi-x-lg text-lg"></i>
-            </button>
           </div>
+        </div>
 
-          {/* Validation Counters */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-xs">
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200">
-              <span className="text-emerald-700 block font-semibold">Nuevos Registros</span>
-              <span className="text-2xl font-bold text-emerald-700">{staged.newCount}</span>
-            </div>
-            <div className="p-3 rounded-lg bg-blue-50 border border-blue-200">
-              <span className="text-blue-700 block font-semibold">Actualizados (Modificaciones)</span>
-              <span className="text-2xl font-bold text-blue-700">{staged.updatedCount}</span>
-            </div>
-            <div className="p-3 rounded-lg bg-slate-100 border border-slate-200">
-              <span className="text-slate-600 block font-semibold">Duplicados Ignorados</span>
-              <span className="text-2xl font-bold text-slate-700">{staged.ignoredCount}</span>
-            </div>
-            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200">
-              <span className="text-rose-700 block font-semibold">Rechazados / Anomalías</span>
-              <span className="text-2xl font-bold text-rose-700">{staged.rejectedCount}</span>
-            </div>
+        {/* Acciones principales */}
+        <div className="flex items-center gap-2.5 self-start md:self-auto">
+          <button
+            type="button"
+            onClick={onRefreshData}
+            title="Recargar datos del almacenamiento local"
+            className="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer shadow-2xs"
+          >
+            <i className="bi bi-arrow-clockwise text-slate-500"></i>
+            <span>Refrescar Vista</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSyncNow}
+            disabled={syncingActive}
+            title="Sincronizar inmediatamente todos los orígenes remotos desde Google Sheets"
+            className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-xs font-bold flex items-center gap-2 shadow-sm hover:shadow-md transition-all active:scale-95 cursor-pointer disabled:cursor-not-allowed"
+          >
+            <i
+              className={`bi ${
+                syncingActive ? 'bi-arrow-repeat animate-spin text-white' : 'bi-cloud-arrow-down text-white'
+              } text-base`}
+            ></i>
+            <span>{syncingActive ? 'Sincronizando Fuentes...' : 'Sincronizar Datos Ahora'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Panel Informativo: Modo Solo Lectura / Integridad de Datos */}
+      <div className="bg-slate-900 text-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm border border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4 text-xs">
+        <div className="flex items-center gap-3.5">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center text-xl border border-emerald-500/30 shrink-0">
+            <i className="bi bi-shield-lock-fill"></i>
           </div>
-
-          {/* Confirmation Actions */}
-          <div className="bg-slate-50 rounded-lg p-3.5 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-            <div className="text-slate-600">
-              Total de filas leídas: <strong>{staged.totalRows}</strong> • Periodo cubierto:{' '}
-              <strong>
-                {staged.dateRange
-                  ? `${staged.dateRange.start} a ${staged.dateRange.end}`
-                  : 'Varias fechas'}
-              </strong>
+          <div>
+            <div className="font-bold text-white text-sm flex items-center gap-2">
+              <span>Canal de Datos Automatizado (Solo Lectura)</span>
+              <span className="text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-extrabold">
+                Protegido
+              </span>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setStaged(null)}
-                className="px-3.5 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmImport}
-                disabled={processing}
-                className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
-              >
-                <i className="bi bi-check2-circle text-base"></i>
-                <span>Confirmar y Guardar en BD</span>
-              </button>
+            <div className="text-slate-400 text-xs mt-0.5">
+              La carga manual de archivos locales está deshabilitada. Los datos provienen estrictamente de las fuentes oficiales de Google Sheets.
             </div>
           </div>
         </div>
-      )}
 
-      {/* Historial de Importaciones Table with Working Eliminar, Actualizar y Editar */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-4 text-xs shrink-0 border-t md:border-t-0 md:border-l border-slate-800 pt-3 md:pt-0 md:pl-5">
+          <div>
+            <span className="text-slate-400 block text-[11px]">Última Sincronización Global</span>
+            <span className="font-semibold text-slate-100">
+              {formatSyncTimestampDisplay(lastSyncTimestamp)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Panel de Fuentes Conectadas (Solo Visualización + Sincronización) */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
+            <i className="bi bi-diagram-2 text-blue-600"></i>
+            <span>Fuentes Conectadas en la Nube (Google Sheets)</span>
+          </h3>
+          <span className="text-xs font-medium text-slate-500">3 de 3 conectores operativos</span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {connectedSources.map((source) => (
+            <div
+              key={source.id}
+              className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs flex flex-col justify-between hover:shadow-md transition-shadow relative overflow-hidden"
+            >
+              {/* Barra indicadora superior */}
+              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-indigo-600"></div>
+
+              <div>
+                {/* Header de la tarjeta */}
+                <div className="flex items-start justify-between gap-2 mb-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center text-lg border ${source.iconBg}`}
+                  >
+                    <i className={`bi ${source.icon}`}></i>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+                    {source.status}
+                  </span>
+                </div>
+
+                <h4 className="text-sm font-bold text-slate-900 leading-snug">
+                  {source.name}
+                </h4>
+                <div className="mt-1">
+                  <span
+                    className={`inline-block text-[11px] font-semibold px-2 py-0.5 rounded border ${source.badgeColor}`}
+                  >
+                    {source.format}
+                  </span>
+                </div>
+
+                <p className="text-[11px] text-slate-500 mt-2.5 leading-relaxed">
+                  {source.description}
+                </p>
+
+                {/* Métricas clave */}
+                <div className="mt-4 pt-3 border-t border-slate-100 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Registros cargados:</span>
+                    <span className="font-bold text-slate-900 text-sm">
+                      {source.count.toLocaleString('es-MX')}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Rango / Cobertura:</span>
+                    <span className="font-semibold text-slate-800 text-right text-[11px] max-w-[170px] truncate" title={source.dateRange}>
+                      {source.dateRange}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-500">Detalle adicional:</span>
+                    <span className="text-slate-700 font-medium text-[11px]">
+                      {source.extraDetail}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Pie de tarjeta con última sincronización */}
+              <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                <span className="flex items-center gap-1">
+                  <i className="bi bi-clock-history text-slate-400"></i>
+                  <span>Última sinc.:</span>
+                </span>
+                <span className="font-medium text-slate-700">
+                  {formatSyncTimestampDisplay(source.lastSync)}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Tabla de Historial de Sincronizaciones (Solo Lectura) */}
+      <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900">Historial y Control de Lotes Importados</h3>
-              <span className="px-2 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
-                {importHistory.length} lotes
+              <h3 className="text-sm font-bold text-slate-900">
+                Historial de Sincronizaciones (Bitácora de Solo Lectura)
+              </h3>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700">
+                {sortedHistory.length} evento(s)
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
-              Control de lotes con botones funcionales de <strong>Eliminar</strong>, <strong>Actualizar</strong> y <strong>Editar</strong>.
+              Registro auditado e inmutable de los lotes y orígenes procesados en la aplicación.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                onRefreshData();
-                setSuccessMessage('Historial y métricas actualizados.');
-                setTimeout(() => setSuccessMessage(null), 2500);
-              }}
-              className="px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-white text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer"
-            >
-              <i className="bi bi-arrow-repeat text-blue-600"></i>
-              <span>Refrescar Lista</span>
-            </button>
+          <div className="flex items-center gap-2 text-xs text-slate-500">
+            <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+              <i className="bi bi-check-circle-fill text-emerald-600"></i>
+              Modo seguro de consulta
+            </span>
           </div>
         </div>
 
-        <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
+        <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-100 text-slate-700 font-semibold border-b border-slate-200">
+            <thead className="bg-slate-100/80 text-slate-700 font-semibold border-b border-slate-200">
               <tr>
-                <th className="px-3 py-2.5">Lote / Batch ID</th>
-                <th className="px-3 py-2.5">Archivo Origen</th>
-                <th className="px-3 py-2.5">Tipo Reporte</th>
-                <th className="px-3 py-2.5">Fecha Importación</th>
-                <th className="px-3 py-2.5 text-center">Nuevos</th>
-                <th className="px-3 py-2.5 text-center">Actualizados</th>
-                <th className="px-3 py-2.5 text-center">Ignorados</th>
-                <th className="px-3 py-2.5">Periodo Cubierto</th>
-                <th className="px-3 py-2.5">Estado</th>
-                <th className="px-3 py-2.5 text-right">Acciones</th>
+                <th className="px-4 py-3">Fecha y Hora</th>
+                <th className="px-4 py-3">Fuente Sincronizada</th>
+                <th className="px-4 py-3">Periodo Cubierto</th>
+                <th className="px-4 py-3 text-center">Registros Procesados</th>
+                <th className="px-4 py-3 text-center">Nuevos / Activos</th>
+                <th className="px-4 py-3 text-center">Actualizados</th>
+                <th className="px-4 py-3 text-center">Estado</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {importHistory.length > 0 ? (
-                importHistory.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/80 transition-colors">
-                    <td className="px-3 py-2.5 font-mono text-slate-700">{item.batchId}</td>
-                    <td className="px-3 py-2.5 font-medium text-slate-900">{item.fileName}</td>
-                    <td className="px-3 py-2.5 capitalize text-slate-600 font-medium">
-                      {item.fileType === 'overtime' ? (
-                        <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded border border-amber-200">
-                          Tiempo Extra
-                        </span>
-                      ) : (
-                        <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                          Total Asistencia
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-600">
-                      {new Date(item.importedAt).toLocaleString('es-MX')}
-                    </td>
-                    <td className="px-3 py-2.5 text-center font-bold text-emerald-600">
-                      {item.newRecords}
-                    </td>
-                    <td className="px-3 py-2.5 text-center font-bold text-blue-600">
-                      {item.updatedRecords}
-                    </td>
-                    <td className="px-3 py-2.5 text-center text-slate-500">{item.ignoredRecords}</td>
-                    <td className="px-3 py-2.5 text-slate-700 font-medium">{item.dateRangeCovered}</td>
-                    <td className="px-3 py-2.5">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          item.status === 'COMPLETADO'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </td>
-                    {/* Botones funcionales de Eliminar, Actualizar y Editar */}
-                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1">
-                        {/* Botón Editar */}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(item)}
-                          className="px-2 py-1 rounded bg-slate-100 hover:bg-blue-50 hover:text-blue-700 text-slate-700 font-medium text-[11px] flex items-center gap-1 border border-slate-200 transition-colors cursor-pointer"
-                          title="Editar metadatos del lote"
-                        >
-                          <i className="bi bi-pencil-square text-blue-600"></i>
-                          <span>Editar</span>
-                        </button>
+              {sortedHistory.length > 0 ? (
+                sortedHistory.map((item) => {
+                  const sourceInfo = getSourceDisplayName(item);
+                  const isCompleted = item.status === 'COMPLETADO' || item.status === 'CON_ADVERTENCIAS';
 
-                        {/* Botón Actualizar */}
-                        <button
-                          type="button"
-                          onClick={() => handleRefreshBatchClick(item)}
-                          className="px-2 py-1 rounded bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-700 font-medium text-[11px] flex items-center gap-1 border border-slate-200 transition-colors cursor-pointer"
-                          title="Actualizar y recalcular lote"
-                        >
-                          <i className="bi bi-arrow-repeat text-emerald-600"></i>
-                          <span>Actualizar</span>
-                        </button>
+                  return (
+                    <tr key={item.id || item.batchId} className="hover:bg-slate-50/70 transition-colors">
+                      {/* Fecha y hora */}
+                      <td className="px-4 py-3 whitespace-nowrap text-slate-700">
+                        <div className="font-semibold text-slate-900">
+                          {new Date(item.importedAt).toLocaleDateString('es-MX', {
+                            year: 'numeric',
+                            month: 'short',
+                            day: 'numeric',
+                          })}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {new Date(item.importedAt).toLocaleTimeString('es-MX', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </div>
+                      </td>
 
-                        {/* Botón Eliminar */}
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteBatchClick(item)}
-                          className="px-2 py-1 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px] flex items-center gap-1 border border-rose-200 transition-colors cursor-pointer"
-                          title="Eliminar lote y sus registros de la BD"
+                      {/* Fuente sincronizada */}
+                      <td className="px-4 py-3">
+                        <div className="font-bold text-slate-900 leading-tight">
+                          {sourceInfo.title}
+                        </div>
+                        <div className="flex items-center gap-2 mt-1">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded border ${sourceInfo.color}`}
+                          >
+                            {sourceInfo.badge}
+                          </span>
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {item.batchId}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Periodo cubierto */}
+                      <td className="px-4 py-3 text-slate-700 font-medium">
+                        {item.dateRangeCovered || 'Periodo continuo'}
+                      </td>
+
+                      {/* Registros procesados */}
+                      <td className="px-4 py-3 text-center font-bold text-slate-900 text-sm">
+                        {(item.totalRows || (item.newRecords + item.updatedRecords + item.ignoredRecords)).toLocaleString('es-MX')}
+                      </td>
+
+                      {/* Nuevos / Activos */}
+                      <td className="px-4 py-3 text-center font-semibold text-emerald-600">
+                        {item.newRecords.toLocaleString('es-MX')}
+                      </td>
+
+                      {/* Actualizados */}
+                      <td className="px-4 py-3 text-center font-semibold text-blue-600">
+                        {item.updatedRecords.toLocaleString('es-MX')}
+                      </td>
+
+                      {/* Estado */}
+                      <td className="px-4 py-3 text-center whitespace-nowrap">
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                            isCompleted
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                          }`}
                         >
-                          <i className="bi bi-trash3 text-rose-600"></i>
-                          <span>Eliminar</span>
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                          <i
+                            className={`bi ${
+                              isCompleted ? 'bi-check-circle-fill text-emerald-500' : 'bi-x-circle-fill text-rose-500'
+                            }`}
+                          ></i>
+                          <span>{isCompleted ? 'Exitoso' : 'Fallido'}</span>
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-slate-400">
-                    No hay lotes en el historial. Carga tus archivos de BioTime para comenzar.
+                  <td colSpan={7} className="px-4 py-12 text-center text-slate-400">
+                    <div className="max-w-sm mx-auto space-y-2">
+                      <div className="w-12 h-12 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center mx-auto text-xl">
+                        <i className="bi bi-cloud-arrow-down"></i>
+                      </div>
+                      <p className="font-medium text-slate-600">Sin historial de sincronizaciones aún</p>
+                      <p className="text-xs text-slate-400">
+                        Presiona el botón &quot;Sincronizar Datos Ahora&quot; para consultar las hojas de cálculo en Google Sheets.
+                      </p>
+                    </div>
                   </td>
                 </tr>
               )}
@@ -758,95 +582,6 @@ export const FileImportView: React.FC<FileImportViewProps> = ({
           </table>
         </div>
       </div>
-
-      {/* Modal: Editar Lote */}
-      {editingBatch && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4">
-          <div className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <i className="bi bi-pencil-square text-blue-600"></i>
-                <span>Editar Información del Lote</span>
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingBatch(null)}
-                className="p-1 rounded text-slate-400 hover:text-slate-800 cursor-pointer"
-              >
-                <i className="bi bi-x-lg"></i>
-              </button>
-            </div>
-
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">ID del Lote</label>
-                <input
-                  type="text"
-                  disabled
-                  value={editingBatch.batchId}
-                  className="w-full bg-slate-100 border border-slate-300 rounded px-3 py-1.5 text-slate-500 font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Nombre del Archivo</label>
-                <input
-                  type="text"
-                  value={editFileName}
-                  onChange={(e) => setEditFileName(e.target.value)}
-                  className="w-full bg-white border border-slate-300 rounded px-3 py-1.5 text-slate-900 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Periodo Cubierto por los Datos
-                </label>
-                <input
-                  type="text"
-                  value={editDateRange}
-                  onChange={(e) => setEditDateRange(e.target.value)}
-                  placeholder="ej. 2024-10-07 a 2024-10-19"
-                  className="w-full bg-white border border-slate-300 rounded px-3 py-1.5 text-slate-900 focus:outline-none focus:border-blue-500"
-                />
-              </div>
-
-              <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-[11px]">
-                Tipo: <strong>{editingBatch.fileType}</strong> • Filas: <strong>{editingBatch.totalRows}</strong> • Registros Nuevos: <strong>{editingBatch.newRecords}</strong>
-              </div>
-            </div>
-
-            <div className="pt-3 flex justify-end gap-2 border-t border-slate-100">
-              <button
-                type="button"
-                onClick={() => setEditingBatch(null)}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveEdit}
-                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-sm transition-colors cursor-pointer"
-              >
-                Guardar Cambios
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* In-UI Confirmation Modal (100% iframe safe, works on all browsers) */}
-      <ConfirmationModal
-        isOpen={confirmModal.isOpen}
-        title={confirmModal.title}
-        message={confirmModal.message}
-        confirmText={confirmModal.confirmText}
-        cancelText={confirmModal.cancelText}
-        type={confirmModal.type}
-        onConfirm={confirmModal.onConfirm}
-        onCancel={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
-      />
     </div>
   );
 };

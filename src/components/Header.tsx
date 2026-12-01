@@ -199,7 +199,7 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
 
-          {/* Manual Import Button */}
+          {/* Fuentes e Historial Button */}
           <button
             onClick={() => onNavigate('import')}
             className={`py-2 px-3 sm:px-5 sm:py-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer ${
@@ -207,11 +207,11 @@ export const Header: React.FC<HeaderProps> = ({
                 ? 'bg-blue-600 text-white ring-2 ring-blue-400'
                 : 'bg-blue-600/90 hover:bg-blue-600 text-white hover:shadow-md'
             }`}
-            title="Importar archivos de respaldo locales (.xlsx, .xls o .csv)"
+            title="Monitor de fuentes de datos e historial de sincronizaciones"
           >
-            <i className="bi bi-cloud-arrow-up-fill text-sm sm:text-base"></i>
-            <span className="hidden lg:inline">Importar BioTime (.xlsx / .csv)</span>
-            <span className="lg:hidden">Importar</span>
+            <i className="bi bi-cloud-check-fill text-sm sm:text-base"></i>
+            <span className="hidden lg:inline">Fuentes e Historial</span>
+            <span className="lg:hidden">Fuentes</span>
           </button>
 
           {/* Sincronizar / Actualizar Button */}

@@ -7,7 +7,7 @@ interface SidebarProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
   pendingOtCount: number;
-  auditIncidentsCount: number;
+  auditIncidentsCount?: number;
   isMobileDrawer?: boolean;
 }
 
@@ -17,7 +17,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collapsed,
   onToggleCollapse,
   pendingOtCount,
-  auditIncidentsCount,
+  auditIncidentsCount: _auditIncidentsCount,
   isMobileDrawer = false,
 }) => {
   const menuItems: {
@@ -50,16 +50,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: 'bi-diagram-3',
     },
     {
-      id: 'audit',
-      label: 'Auditoría y Calidad de Datos',
-      icon: 'bi-shield-check',
-      badge: auditIncidentsCount > 0 ? auditIncidentsCount : undefined,
-      badgeColor: 'bg-rose-500/20 text-rose-300 border-rose-500/30',
-    },
-    {
       id: 'import',
-      label: 'Importación e Historial',
-      icon: 'bi-cloud-arrow-up',
+      label: 'Fuentes e Historial',
+      icon: 'bi-cloud-check',
     },
     {
       id: 'catalogs',

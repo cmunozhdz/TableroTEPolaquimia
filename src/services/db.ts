@@ -211,7 +211,7 @@ export class BioTimeDatabase extends Dexie {
   }
 }
 
-export const APP_DATA_VERSION = '2026-11-27-v2';
+export const APP_DATA_VERSION = '2026-12-01-v1';
 export const STORAGE_KEY_APP_DATA_VERSION = 'pcat_app_data_version';
 
 export const CACHE_SCHEMA_VERSION = 'v8_matrix_color_shift_classification';
@@ -222,6 +222,7 @@ export const db = new BioTimeDatabase();
 export const CLOUD_BATCH_ID = 'BATCH_CLOUD_GOOGLE_SHEETS_TE';
 export const CLOUD_ATTENDANCE_BATCH_ID = 'BATCH_CLOUD_GOOGLE_SHEETS_ASIST';
 export const CLOUD_BATCH_SOURCE = 'Google Sheets (Nube)';
+export const CLOUD_ATTENDANCE_SOURCE = 'Google Sheets (Nube) - Ausentismo';
 export const CLOUD_SOURCE_FILE = 'GoogleSheets_BioTime_TE.csv';
 
 // Conector adicional independiente: Matriz Semanal de Tiempo Extra y Prolongación de Jornada
@@ -274,14 +275,6 @@ export const FAKE_DEPARTMENTS = new Set([
 ]);
 
 export const INITIAL_LEADERS: DepartmentLeader[] = [
-  {
-    id: 'lead-1',
-    company: 'Polaquimia',
-    department: 'AGUA RESIDUAL',
-    leaderName: 'Beatriz Trejo',
-    leaderPosition: 'Responsable de Área',
-    validFrom: '2024-01-01',
-  },
   {
     id: 'lead-2',
     company: 'Polaquimia',
@@ -726,7 +719,8 @@ export async function sanitizeDepartmentNamesAndLeaders(): Promise<void> {
         ot.length === 0 &&
         matriz.length === 0 &&
         absences.length === 0 &&
-        att.length === 0
+        att.length === 0 &&
+        leaders.length === 0
       ) {
         return;
       }
@@ -820,18 +814,39 @@ export async function sanitizeDepartmentNamesAndLeaders(): Promise<void> {
         await db.attendanceRecords.bulkPut(updatedAtt);
       }
 
-      // 7. Actualizar leaders
+      // 7. Actualizar y deduplicar leaders por departamento canónico (ej. AGUA RESIDUAL + PTA TRAT A RESIDUAL)
       let leadChanges = false;
-      const updatedLeaders = leaders.map((l) => {
+      const seenLeaderByKey = new Map<string, DepartmentLeader>();
+      const duplicateLeaderIds: string[] = [];
+
+      // Procesar primero aquellos cuyo nombre ya coincide con el canónico para conservar su ID preferido
+      const orderedLeaders = [...leaders].sort((a, b) => {
+        const aExact = canonicalizeDepartment(a.department) === a.department ? 0 : 1;
+        const bExact = canonicalizeDepartment(b.department) === b.department ? 0 : 1;
+        return aExact - bExact;
+      });
+
+      for (const l of orderedLeaders) {
         const cDept = canonicalizeDepartment(l.department);
+        const key = normalizeDeptKey(cDept);
+        if (seenLeaderByKey.has(key)) {
+          duplicateLeaderIds.push(l.id);
+          leadChanges = true;
+          continue;
+        }
         if (cDept !== l.department) {
           leadChanges = true;
-          return { ...l, department: cDept };
+          seenLeaderByKey.set(key, { ...l, department: cDept });
+        } else {
+          seenLeaderByKey.set(key, l);
         }
-        return l;
-      });
+      }
+
+      if (duplicateLeaderIds.length > 0) {
+        await db.leaders.bulkDelete(duplicateLeaderIds);
+      }
       if (leadChanges) {
-        await db.leaders.bulkPut(updatedLeaders);
+        await db.leaders.bulkPut(Array.from(seenLeaderByKey.values()));
       }
 
       // Si hubo cambios, invalidar caché de catálogos precalculados para recalcular limpiamente
@@ -1374,16 +1389,42 @@ export async function replaceAnnualOvertimeTransactional(
 }
 
 /**
- * Replaces the cached Concentrado de Ausencias records in IndexedDB
+ * Replaces the cached Concentrado de Ausencias records in IndexedDB and records/updates its batch in importBatches
  */
 export async function replaceAbsenceRecordsTransactional(
-  records: AbsenceRecord[]
+  records: AbsenceRecord[],
+  syncTime = new Date().toISOString()
 ): Promise<void> {
-  await db.transaction('rw', db.absenceRecords, async () => {
+  await db.transaction('rw', [db.absenceRecords, db.importBatches], async () => {
     await db.absenceRecords.clear();
     if (records.length > 0) {
       await db.absenceRecords.bulkPut(records);
     }
+
+    const startDates = records.map((r) => r.startDate).filter(Boolean).sort();
+    const endDates = records.map((r) => r.endDate).filter(Boolean).sort();
+    const dateRangeCovered =
+      startDates.length > 0 && endDates.length > 0
+        ? `${startDates[0]} a ${endDates[endDates.length - 1]}`
+        : 'Periodo no especificado';
+
+    const batchItem: ImportHistoryItem = {
+      id: CLOUD_ATTENDANCE_BATCH_ID,
+      batchId: CLOUD_ATTENDANCE_BATCH_ID,
+      fileName: 'Concentrado de Ausentismo / Incidencias',
+      fileType: 'attendance',
+      importedAt: syncTime,
+      user: 'Sincronización Automática (Nube)',
+      totalRows: records.length,
+      newRecords: records.length,
+      updatedRecords: 0,
+      ignoredRecords: 0,
+      rejectedRecords: 0,
+      dateRangeCovered,
+      status: 'COMPLETADO',
+    };
+
+    await db.importBatches.put(batchItem);
   });
 }
 

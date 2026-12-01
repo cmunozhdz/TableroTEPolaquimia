@@ -3,7 +3,6 @@ export type NavigationSection =
   | 'overtime'
   | 'attendance'
   | 'departments'
-  | 'audit'
   | 'import'
   | 'catalogs';
 

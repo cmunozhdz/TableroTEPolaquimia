@@ -931,6 +931,23 @@ describe('Overtime Parser & Traffic Light Logic', () => {
       });
     });
 
+    it('unifica "AGUA RESIDUAL" y " PTA TRAT A RESIDUAL" bajo el departamento canónico "PTA TRAT A RESIDUAL"', () => {
+      const variants = [
+        'AGUA RESIDUAL',
+        ' AGUA RESIDUAL ',
+        'AGUAS RESIDUALES',
+        'PTA TRAT A RESIDUAL',
+        ' PTA TRAT A RESIDUAL',
+        'PTA TRAT AGUA RESIDUAL',
+        'PLANTA DE TRATAMIENTO',
+      ];
+
+      variants.forEach((v) => {
+        expect(canonicalizeDepartment(v)).toBe('PTA TRAT A RESIDUAL');
+        expect(normalizeDeptKey(v)).toBe(normalizeDeptKey('PTA TRAT A RESIDUAL'));
+      });
+    });
+
     it('identifica y actualiza el líder más reciente cuando un área cambia de líder entre semanas', () => {
       const records = [
         // Semana 40: Líder antiguo

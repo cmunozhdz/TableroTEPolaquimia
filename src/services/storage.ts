@@ -261,23 +261,34 @@ export class AppStorage {
       currentList.push(...missingInitial);
     }
 
-    // Filter out deleted and apply overrides
+    // Filter out deleted, deduplicate by canonical department, and apply overrides
     const result: DepartmentLeader[] = [];
-    for (const item of currentList) {
-      const deptKey = normalizeDeptKey(item.department);
-      if (deletedKeys.has(deptKey)) continue;
+    const seenDeptKeys = new Set<string>();
+    const orderedCurrent = [...currentList].sort((a, b) => {
+      const aExact = canonicalizeDepartment(a.department) === a.department ? 0 : 1;
+      const bExact = canonicalizeDepartment(b.department) === b.department ? 0 : 1;
+      return aExact - bExact;
+    });
+    for (const item of orderedCurrent) {
+      const canonicalDept = canonicalizeDepartment(item.department);
+      const deptKey = normalizeDeptKey(canonicalDept);
+      if (deletedKeys.has(deptKey) || seenDeptKeys.has(deptKey)) continue;
+      seenDeptKeys.add(deptKey);
 
-      const override = overrides[deptKey] || overrides[item.department];
+      const override = overrides[deptKey] || overrides[canonicalDept] || overrides[item.department];
       if (override) {
         result.push({
           ...item,
           ...override,
-          department: override.department || item.department,
+          department: canonicalizeDepartment(override.department || canonicalDept),
           leaderName: override.leaderName || item.leaderName,
           leaderPosition: override.leaderPosition || item.leaderPosition,
         });
       } else {
-        result.push(item);
+        result.push({
+          ...item,
+          department: canonicalDept,
+        });
       }
     }
 

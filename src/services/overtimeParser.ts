@@ -271,8 +271,7 @@ export function isSystemOrInvalidLeader(leader: string): boolean {
 
 /**
  * Estandariza y unifica nombres de departamentos oficiales:
- * - Conserva la relación real de los 16 departamentos de Base TE.
- * - "AGUA RESIDUAL" y "PTA TRAT A RESIDUAL" se mantienen como áreas diferenciadas de Base TE.
+ * - Unifica "AGUA RESIDUAL" / "AGUAS RESIDUALES" y "PTA TRAT A RESIDUAL" bajo el departamento canónico "PTA TRAT A RESIDUAL".
  * - "GENERADOR VAPOR(CALDE" y variantes de caldera/generador de vapor se unifican.
  * - "MANTENIMIENTO TLAX PQ" y variantes.
  */
@@ -329,13 +328,12 @@ export function canonicalizeDepartment(raw: unknown): string {
     return 'PLANTA PILOTO PQ';
   }
 
-  // Agua Residual vs Planta Tratamiento Agua Residual
-  // Ambos son departamentos válidos de Base TE
-  if (norm === 'AGUA RESIDUAL' || norm === 'AGUAS RESIDUALES') {
-    return 'AGUA RESIDUAL';
-  }
-
+  // Agua Residual / Planta Tratamiento Agua Residual -> unificados como "PTA TRAT A RESIDUAL"
   if (
+    norm === 'AGUA RESIDUAL' ||
+    norm === 'AGUAS RESIDUALES' ||
+    norm.includes('AGUA RESIDUAL') ||
+    norm.includes('AGUAS RESIDUALES') ||
     norm.includes('PTA TRAT A RESIDUAL') ||
     norm.includes('PTA TRAT AGUA') ||
     norm.includes('PTA TRAT RESIDUAL') ||

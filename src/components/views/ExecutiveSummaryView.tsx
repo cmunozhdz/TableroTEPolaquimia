@@ -30,7 +30,7 @@ import { formatMonthNameDisplay } from '../../services/kpiEngine';
 export interface ExecutiveSummaryViewProps {
   kpis: FilteredKPIs;
   thresholds: ThresholdConfig;
-  onNavigate: (section: 'overtime' | 'attendance' | 'departments' | 'audit' | 'import' | 'catalogs') => void;
+  onNavigate: (section: 'overtime' | 'attendance' | 'departments' | 'import' | 'catalogs') => void;
   annualOvertime?: AnnualOvertimeRecord[];
   matrixRecords?: WeeklyMatrixRecord[];
   absenceRecords?: AbsenceRecord[];
