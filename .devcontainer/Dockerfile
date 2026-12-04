@@ -1,4 +1,4 @@
-FROM node:24.22.0-bookworm
+FROM node:26-bookworm
 
 # Evitar prompts interactivos durante la instalación de paquetes
 ENV DEBIAN_FRONTEND=noninteractive
@@ -21,12 +21,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Inicializar Git LFS
 RUN git lfs install --system
 
+# Actualizar npm a la versión 12.2.3
+RUN npm install -g npm@12.2.3 && npm cache clean --force
+
 # Configurar permisos sudo sin contraseña para el usuario 'node' (UID/GID 1000)
 RUN echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node \
     && chmod 0440 /etc/sudoers.d/node
 
-# Crear directorio de workspaces con permisos para el usuario 'node'
-RUN mkdir -p /workspaces && chown -R node:node /workspaces
+# Crear directorios de workspaces y caché de npm con permisos para el usuario 'node'
+RUN mkdir -p /workspaces /home/node/.npm \
+    && chown -R node:node /workspaces /home/node/.npm
 
 # Cambiar al usuario no-root 'node'
 USER node

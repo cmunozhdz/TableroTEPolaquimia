@@ -1,9 +1,14 @@
 {
-  "name": "PANEL_TE_A (Node 24.22.0 - React 19.1)",
+  "name": "TableroTePolaquimia (Node 26 LTS - React 19.3)",
   "build": {
     "dockerfile": "Dockerfile",
     "context": "."
   },
+  "runArgs": ["--name", "TableroTePolaquimia"],
+  "mounts": [
+    "source=tablero-te-polaquimia-node_modules,target=${containerWorkspaceFolder}/node_modules,type=volume",
+    "source=tablero-te-polaquimia-npm-cache,target=/home/node/.npm,type=volume"
+  ],
   "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "remoteUser": "node",
 
@@ -24,7 +29,25 @@
         "git.enableSmartCommit": true,
         "git.autofetch": true,
         "git.confirmSync": false,
-        "typescript.tsdk": "node_modules/typescript/lib"
+        "typescript.tsdk": "node_modules/typescript/lib",
+        "search.useIgnoreFiles": true,
+        "search.exclude": {
+          "**/node_modules": true,
+          "**/dist": true,
+          "**/build": true,
+          "**/coverage": true
+        },
+        "files.exclude": {
+          "**/node_modules": true
+        },
+        "files.watcherExclude": {
+          "**/.git/objects/**": true,
+          "**/.git/subtree-cache/**": true,
+          "**/node_modules/**": true,
+          "**/dist/**": true,
+          "**/build/**": true,
+          "**/coverage/**": true
+        }
       },
       "extensions": [
         "dbaeumer.vscode-eslint",
@@ -39,6 +62,6 @@
     }
   },
 
-  "postCreateCommand": "npm install",
-  "postStartCommand": "git config --global --add safe.directory ${containerWorkspaceFolder} 2>/dev/null || true"
+  "postCreateCommand": "bash -c 'for d in ./node_modules /home/node/.npm; do mkdir -p \"$d\" 2>/dev/null || true; [ -O \"$d\" ] && [ -w \"$d\" ] || sudo chown -R node:node \"$d\"; done && npm install'",
+  "postStartCommand": "bash -c 'for d in ./node_modules /home/node/.npm; do [ -d \"$d\" ] && { [ -O \"$d\" ] && [ -w \"$d\" ] || sudo chown -R node:node \"$d\"; }; done; git config --global --add safe.directory \"$(pwd)\" 2>/dev/null || true'"
 }
