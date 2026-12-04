@@ -25,11 +25,14 @@ RUN git lfs install --system
 RUN echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node \
     && chmod 0440 /etc/sudoers.d/node
 
+# Crear directorio de workspaces con permisos para el usuario 'node'
+RUN mkdir -p /workspaces && chown -R node:node /workspaces
+
 # Cambiar al usuario no-root 'node'
 USER node
 
 # Directorio de trabajo en el devcontainer
-WORKDIR /workspaces/PANEL_TE_A
+WORKDIR /workspaces
 
 # Configurar Git para aceptar directorios compartidos del host sin advertencias de 'dubious ownership'
 RUN git config --global --add safe.directory '*'

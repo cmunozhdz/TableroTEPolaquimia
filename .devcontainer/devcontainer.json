@@ -2,9 +2,9 @@
   "name": "PANEL_TE_A (Node 24.22.0 - React 19.1)",
   "build": {
     "dockerfile": "Dockerfile",
-    "context": ".."
+    "context": "."
   },
-  "workspaceFolder": "/workspaces/PANEL_TE_A",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
   "remoteUser": "node",
 
   "forwardPorts": [5173],
