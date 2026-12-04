@@ -5,13 +5,31 @@ import path from 'path';
 import { defineConfig, loadEnv } from 'vite';
 
 
-export default defineConfig(({ mode }) => {
+const DEFAULT_PRODUCTION_BASE_PATH = '/PolaquimiaTE/';
+
+function normalizeBasePath(value?: string): string {
+  const trimmed = (value || '/').trim();
+  if (!trimmed || trimmed === '/') {
+    return '/';
+  }
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withLeadingSlash.endsWith('/') ? withLeadingSlash : `${withLeadingSlash}/`;
+}
+
+export default defineConfig(({ command, mode }) => {
+  if (command === 'build' && mode !== 'development') {
+    process.env.NODE_ENV = 'production';
+  }
   const env = loadEnv(mode, process.cwd(), '');
-  const base = env.VITE_BASE_PATH || '/';
+  const defaultBase = mode === 'development' ? '/' : DEFAULT_PRODUCTION_BASE_PATH;
+  const base = normalizeBasePath(env.VITE_BASE_PATH || defaultBase);
 
   return {
     base,
     plugins: [react(), tailwindcss()],
+    worker: {
+      format: 'es',
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, './src'),

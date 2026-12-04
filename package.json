@@ -9,7 +9,9 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:iis": "vite build --base=/PolaquimiaTE/",
     "preview": "vite preview",
+    "preview:iis": "vite preview --base=/PolaquimiaTE/",
     "test": "vitest run",
     "lint": "tsc --noEmit"
   },
